@@ -8,7 +8,7 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 
 | ID | Feature | Expected behavior |
 | --- | --- | --- |
-| A1–A3 | Google sign-in only | Use Google OAuth with OpenID Connect. Stay signed in across reloads and support logout. Do not offer passwords, registration forms or other identity providers. |
+| A1–A3 | Google sign-in only for Go Chat | Use Google OAuth with OpenID Connect. Stay signed in across reloads and support logout. Do not offer passwords, registration forms or other ways to sign in to the app. |
 | B1–B3 | Saved conversations | Start a chat, send messages and reopen it from the sidebar. Keep each user's history private. |
 | B11 | Pin chats | Pin a chat above recent conversations. Unpin it to return it to the normal list. Remember the choice across sessions. |
 | B12 | Archive chats | Hide an archived chat from the active sidebar. Let the user find it in an archive and restore it with its messages and attachments intact. |
@@ -17,6 +17,7 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 | C28 | **Keep generating after navigation** | Once the server accepts a message, switching chats, leaving the page, refreshing or closing the tab must not cancel the reply. Save the result in the original conversation. |
 | E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. Supported formats are still open. |
 | E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
+| F24 | **Codex subscription** | Let the owner send and stream replies using the Codex access included in their ChatGPT plan. No OpenAI API key is required. |
 
 ### C28 · Leaving and returning to a chat
 
@@ -24,6 +25,13 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 - Return to chat A while its reply is in progress. Show the text generated so far and keep displaying new text without resending the prompt.
 - Return after generation ends. Show the saved reply once, or show the failure if the request failed.
 - Selecting **Stop** explicitly cancels the active reply in that chat. Disconnecting the browser only stops live updates to that browser.
+
+### F24 · Using a Codex subscription
+
+- Sign in to Go Chat with Google. Connect Codex separately using its [ChatGPT sign-in flow](https://developers.openai.com/codex/auth/). Only the linked Google account can use that connection.
+- With no API key configured, start a Codex conversation, receive a streamed reply and send a follow-up that uses the saved conversation, including any edits made under C10.
+- Keep replies running across navigation as described in C28. A browser reconnect must never submit a second Codex turn.
+- If sign-in expires or the plan reaches a usage limit, explain what happened. Never switch automatically to paid API usage.
 
 ## Wanted for v1
 
@@ -59,10 +67,11 @@ These recommendations are open for revision.
 | Message actions | Copy, stop, retry, regenerate and edit/resend user messages. Auto-scroll while following a reply and offer a jump to the latest message. |
 | Rendering | Markdown, tables, links, highlighted code with a copy button and expandable images. |
 | Attachments | File picker, drag and drop, clipboard images, multiple files, previews, removal before sending and original downloads. Start with images, plain text, source code and provider-supported PDFs. Enforce file size and type limits. |
-| Models | One configurable OpenAI-compatible endpoint, model discovery, a default model, a selector and switching within a conversation. Remember the last selection. |
+| Models | Show models available through the connected Codex account. Remember the last selection. |
 | Context | Default system prompt and a context limit that keeps recent turns. |
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
 | Generation | Go runs each generation independently of the browser request. Store progress and final status in PostgreSQL. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
+| Codex integration | Have Go communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with shell commands, file edits and external tools disabled. |
 | Backend | Go HTTP handlers, PostgreSQL, sqlc, Goose, embedded static frontend, local file storage and cleanup of unused files. |
 
 ## Open decisions
@@ -71,7 +80,7 @@ These recommendations are open for revision.
 - **Editing history** — When editing an earlier turn, should later turns remain visible, be replaced or move into a separate chat?
 - **Queue lifetime** — After a refresh or tab close, should pending messages send automatically, wait for confirmation or be discarded?
 - **Attachments** — Which formats, size limits and model capabilities are required? Is server-side PDF extraction needed?
-- **Model provider** — Which endpoint and models should be available at launch?
+- **Additional providers** — Is a configurable OpenAI-compatible API endpoint also needed at launch?
 
 ## Outside the initial scope
 
