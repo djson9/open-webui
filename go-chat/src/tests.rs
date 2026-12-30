@@ -132,13 +132,21 @@ async fn file_ownership_and_retention() -> Result<()> {
         google(""),
     )
     .await?;
-    sqlx::query("INSERT INTO files VALUES ('owner','file123','a.txt','text/plain',x'41',0)")
+    let file = store::File {
+        id: "file123".into(),
+        name: "a.txt".into(),
+        mime: "text/plain".into(),
+    };
+    a.files
+        .upload("owner", &file, axum::body::Bytes::from_static(b"A"))
+        .await?;
+    sqlx::query("UPDATE files SET created=0")
         .execute(&a.pool)
         .await?;
     let mut send = action("send", "", "file");
     send.files.push("file123".into());
     let c = store::change(&a.pool, &a.queue, "owner", "new", send).await?;
-    assert!(store::file(&a.pool, "other", "file123").await.is_err());
+    assert!(a.files.get("other", "file123").await.is_err());
     assert!(store::history(&a.pool, "other").await?.is_empty());
     assert!(
         store::change(&a.pool, &a.queue, "other", &c.id, action("delete", "", ""))
@@ -148,11 +156,11 @@ async fn file_ownership_and_retention() -> Result<()> {
     let f = change(&a, &c.id, "fork", &c.messages[0].id, "").await?;
     change(&a, &c.id, "stop", &c.run, "").await?;
     change(&a, &c.id, "delete", "", "").await?;
-    store::cleanup(&a.pool).await?;
-    assert_eq!(store::file(&a.pool, "owner", "file123").await?.2, b"A");
+    a.files.cleanup().await?;
+    assert_eq!(a.files.get("owner", "file123").await?.2, b"A");
     change(&a, &f.id, "delete", "", "").await?;
-    store::cleanup(&a.pool).await?;
-    assert!(store::file(&a.pool, "owner", "file123").await.is_err());
+    a.files.cleanup().await?;
+    assert!(a.files.get("owner", "file123").await.is_err());
     Ok(())
 }
 
@@ -388,5 +396,24 @@ async fn every_api_route_requires_an_active_session() -> Result<()> {
         assert_eq!(r.status(), 401, "POST {path}");
     }
     task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_owner_files_move_to_the_bound_owner_before_copying() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("single.sqlite");
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true),
+    )
+    .await?;
+    sqlx::raw_sql("CREATE TABLE files(owner TEXT,id TEXT,name TEXT,mime TEXT,data BLOB,created INTEGER, PRIMARY KEY(owner,id));
+        INSERT INTO files VALUES('alex@example.org','file','notes.txt','text/plain',x'4142',unixepoch());").execute(&db).await?;
+    db.close().await;
+    let app = App::new(path.to_str().unwrap(), provider(dir.path()), google("")).await?;
+    assert_eq!(app.files.get("owner", "file").await?.2, b"AB");
+    assert!(app.files.get("alex@example.org", "file").await.is_err());
     Ok(())
 }

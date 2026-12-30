@@ -1,9 +1,12 @@
 //! A subprocess per active turn keeps cancelling one chat independent of the others.
-use crate::store::{self, Chat, Message};
+use crate::{
+    files::Files,
+    store::{Chat, Message},
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value as V, json};
-use sqlx::SqlitePool;
+
 use std::{env, path::PathBuf, process::Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -289,7 +292,7 @@ impl Provider {
     }
     pub async fn turn(
         &self,
-        pool: &SqlitePool,
+        files: &Files,
         owner: &str,
         c: &Chat,
         output: watch::Sender<String>,
@@ -324,7 +327,7 @@ impl Provider {
                 if m.failed && m.text.is_empty() {
                     continue;
                 }
-                let parts = input(pool, owner, m, true).await?;
+                let parts = input(files, owner, m, true).await?;
                 items.push(json!({"type":"message","role":m.role,"content":parts}));
             }
             if !items.is_empty() {
@@ -336,7 +339,7 @@ impl Provider {
             rpc.call("thread/compact/start", json!({"threadId":id}))
                 .await?;
         } else {
-            let parts = input(pool, owner, &c.messages[n], false).await?;
+            let parts = input(files, owner, &c.messages[n], false).await?;
             rpc.call("turn/start", json!({"threadId":id,"input":parts}))
                 .await?;
         }
@@ -398,7 +401,7 @@ impl DeviceLogin {
         }
     }
 }
-async fn input(pool: &SqlitePool, owner: &str, m: &Message, history: bool) -> Result<Vec<V>> {
+async fn input(files: &Files, owner: &str, m: &Message, history: bool) -> Result<Vec<V>> {
     let text = if !history {
         "text"
     } else if m.role == "assistant" {
@@ -411,7 +414,7 @@ async fn input(pool: &SqlitePool, owner: &str, m: &Message, history: bool) -> Re
         parts.push(json!({"type":text,"text":m.text}))
     }
     for f in &m.files {
-        let (_, mime, data) = store::file(pool, owner, &f.id).await?;
+        let (_, mime, data) = files.get(owner, &f.id).await?;
         if mime.starts_with("image/") {
             let url = format!("data:{mime};base64,{}", STANDARD.encode(data));
             parts.push(if history {
@@ -464,7 +467,11 @@ mod tests {
         p.cwd = dir.path().canonicalize()?;
         let models = p.models().await?;
         ensure!(!models.is_empty(), "No models");
-        let db = SqlitePool::connect("sqlite::memory:").await?;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        let db = Files::open(pool, dir.path().join("files")).await?;
         let msg = |role: &str, text: &str| Message {
             role: role.into(),
             text: text.into(),

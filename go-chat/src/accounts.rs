@@ -15,6 +15,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use garde::Validate;
 use riverqueue::database::begin_sqlite_write;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,19 +38,25 @@ pub async fn list(State(a): State<App>) -> Api<Response> {
     .into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct Access {
+    #[garde(email, length(bytes, max = 254))]
     email: String,
+    #[garde(skip)]
     allow: bool,
 }
 
 pub async fn manage(
     State(a): State<App>,
     Extension(s): Extension<Session>,
-    Json(request): Json<Access>,
+    Json(mut request): Json<Access>,
 ) -> Api<Response> {
-    let email = request.email.trim().to_ascii_lowercase();
-    ensure_email(&email)?;
+    request.email = request.email.trim().to_ascii_lowercase();
+    request
+        .validate()
+        .context("Enter a valid Google email address.")?;
+    let email = request.email;
     if email == s.email {
         return Ok((
             StatusCode::BAD_REQUEST,
@@ -70,21 +77,6 @@ pub async fn manage(
     }
     list(State(a)).await
 }
-fn ensure_email(email: &str) -> anyhow::Result<()> {
-    let (local, domain) = email
-        .split_once('@')
-        .context("Enter a Google email address.")?;
-    ensure!(
-        !local.is_empty()
-            && !domain.contains('@')
-            && domain.contains('.')
-            && email.len() <= 254
-            && email.bytes().all(|b| b.is_ascii_graphic()),
-        "Enter a Google email address."
-    );
-    Ok(())
-}
-
 pub async fn disconnect(State(a): State<App>, Extension(s): Extension<Session>) -> Api<StatusCode> {
     unlink(&a, &s.email, false).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -176,4 +168,33 @@ pub async fn connect(State(a): State<App>, Extension(s): Extension<Session>) -> 
         Body::from_stream(body),
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invitation_and_message_limits() {
+        let invite = |email: &str| {
+            Access {
+                email: email.into(),
+                allow: true,
+            }
+            .validate()
+        };
+        assert!(invite("not an address").is_err());
+        assert!(invite("person+alias@example.com").is_ok());
+        let mut action = store::Action {
+            op: "send".into(),
+            text: "x".repeat(100_000),
+            files: vec!["id".to_string(); 5],
+            ..Default::default()
+        };
+        assert!(action.validate().is_ok());
+        action.files.push("extra".into());
+        assert!(action.validate().is_err());
+        action.files.clear();
+        action.text.push('x');
+        assert!(action.validate().is_err());
+    }
 }

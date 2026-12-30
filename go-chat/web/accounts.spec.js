@@ -34,13 +34,11 @@ test('an invitation grants only private chats with the invited person’s own Co
     await expect(guest.getByRole('alert')).toContainText('doesn’t have access');
     expect((await ctx.request.get(origin + '/api/me')).status()).toBe(401);
     await login(admin, 'alex');
-    await admin
-      .locator('input[type=file]')
-      .setInputFiles({
-        name: 'private.txt',
-        mimeType: 'text/plain',
-        buffer: Buffer.from('Only for Alex')
-      });
+    await admin.locator('input[type=file]').setInputFiles({
+      name: 'private.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Only for Alex')
+    });
     await expect(admin.getByText('Ready', { exact: true })).toBeVisible();
     await admin.locator('#prompt').fill('Private plans for Alex');
     await button(admin, 'Send').click();
@@ -157,4 +155,23 @@ test('mobile linking, logout, disconnect and shared browser account changes', as
   await expect(button(p, 'Connect Codex to reply')).toBeVisible();
   await expect(p.locator('pre')).toBeVisible();
   expect((await me(p.context())).linked).toBe(false);
+});
+
+test('sign-in recovers from a network error and pending server setup without reloading', async ({
+  page
+}) => {
+  await page.clock.install();
+  let status = 503;
+  await page.route('**/auth/status', (route) =>
+    route.fulfill({ status, json: { configured: status === 200 } })
+  );
+  await page.goto('/');
+  await expect(page.getByRole('status')).toContainText('Can’t reach');
+  status = 202;
+  await button(page, 'Check again').click();
+  await expect(page.getByRole('status')).toContainText('Google OAuth web client');
+  await expect(page.getByRole('link', { name: 'Continue with Google' })).toHaveCount(0);
+  status = 200;
+  await page.clock.fastForward(16000);
+  await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible();
 });

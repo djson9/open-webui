@@ -6,11 +6,6 @@ CREATE TABLE IF NOT EXISTS chats(
  updated REAL NOT NULL, PRIMARY KEY(owner,id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS history ON chats(owner,updated DESC);
-CREATE TABLE IF NOT EXISTS files(
- owner TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL,
- data BLOB NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()), PRIMARY KEY(owner,id)
-) STRICT;
-
 -- Each address has one permanent Google subject after first sign-in. Revoking
 -- access never frees an address for a different Google account.
 CREATE TABLE IF NOT EXISTS accounts(

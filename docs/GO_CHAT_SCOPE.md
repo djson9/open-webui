@@ -98,7 +98,7 @@ The [standalone build](../go-chat/README.md) starts with one owner and an empty 
 
 - Saving an assistant edit keeps later messages. Editing and resending a user message replaces subsequent turns after confirmation.
 - The live provider is Codex with a ChatGPT login. Additional providers can wait.
-- The initial release uses SQLite for both file contents and chat data.
+- Keep chat data and file ownership in SQLite. Store file contents through Rust’s object_store crate on the local private volume. Verify integrity on read and preserve attachments across forks.
 
 ## Deferred beyond v1
 

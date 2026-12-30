@@ -19,7 +19,7 @@ Rebuild the web assets before compiling Rust whenever the client changes. Node i
 ## Sign-in and model access
 
 1. Configure one **Web application** client for the server in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Register `<CHAT_ORIGIN>/auth/callback` as the exact redirect URI. Choose an External audience when inviting people outside your organization. If Google requires test users, add the owner and invitees. See [Google’s client setup](https://developers.google.com/workspace/guides/create-credentials).
-2. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` through the service environment. Keep both out of source control. The login page indicates setup is pending when either is missing. Individual users only choose their own Google account.
+2. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` through the service environment. Keep both out of source control. The login page rechecks the server every 15 seconds while setup is pending. Individual users only choose their own Google account.
 3. Sign in as the service operator with `codex login` using ChatGPT and confirm with `codex login status`. Only `CHAT_OWNER` can use this connection. Set a dedicated `CODEX_HOME` to separate the app’s history and settings from your interactive CLI.
 4. Set the environment and start the binary. For local development, register the same loopback origin and callback with Google.
 
@@ -75,7 +75,9 @@ Start a new chat and ask Codex to call `read_sample`. Expect `orchid-264`. Remov
 - Browsers reconnect by reading the latest saved snapshot over server-sent events. Disconnecting never submits a new turn. A job recovered after interruption fails visibly if it already started. Retry is manual so an uncertain result never triggers an automatic second model request.
 - Title generation uses the first 64 characters of the prompt or the first filename. Assistant edits keep later turns. Editing and resending a user prompt replaces the later turns after confirmation. Edits and forks rebuild the model history on the next turn. Manual compaction keeps all stored messages.
 - Limit uploads to five files per message. PNG, JPEG and WebP have an 8 MiB limit each. UTF-8 text and source files have a 128 KiB limit each. PDF extraction and other binary files are outside this build.
-- Attachments share the local SQLite database. Cleanup removes unreferenced files older than 24 hours each hour. Use SQLite's online backup API or `.backup` command, including while WAL is active. The Codex CLI keeps separate provider-side thread state under its home. Deleting an app conversation does not erase Codex's own history. Keep the database, host account, Codex home and backups private.
+- [Garde](https://docs.rs/garde/) validates submitted actions and invitation addresses. The server checks file type, size and ownership separately.
+- [object_store](https://docs.rs/object_store/) holds attachment bytes under `<CHAT_DB>.files/`. SQLite stores the owner, display name, type, size, checksum and state. On upgrade the server copies old SQLite blobs, verifies every byte, and only then removes the old row. If copying fails, keep both locations together and restart after correcting the error. Cleanup runs hourly and removes unreferenced attachments after 24 hours.
+- Back up SQLite and the matching `<CHAT_DB>.files/` tree together. Pause writes for a consistent snapshot and use the SQLite online backup API or `.backup` command to include WAL data. Protect `<CHAT_DB>.users/` as credentials or leave it out and have guests reconnect. The Codex CLI keeps separate provider-side thread state under its home. Deleting an app conversation does not erase Codex's own history. Keep the database, host account, Codex home and backups private.
 
 ## Test
 

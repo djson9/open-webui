@@ -1,4 +1,5 @@
 use crate::{
+    files::Files,
     profiles::Profiles,
     store::{self, Turn},
 };
@@ -12,14 +13,15 @@ use tokio::{
     time::{Duration, interval},
 };
 
-pub fn queue(pool: SqlitePool, profiles: Profiles) -> Result<Client> {
+pub fn queue(pool: SqlitePool, profiles: Profiles, files: Files) -> Result<Client> {
     let mut workers = Workers::new();
     let db = pool.clone();
     workers.add_fn(move |ctx: WorkContext, job: Job<Turn>| {
         let pool = db.clone();
         let profiles = profiles.clone();
+        let files = files.clone();
         async move {
-            run(&ctx, &job.args, &pool, profiles).await?;
+            run(&ctx, &job.args, &pool, profiles, files).await?;
             Ok::<_, anyhow::Error>(WorkOutcome::Complete)
         }
     })?;
@@ -30,7 +32,13 @@ pub fn queue(pool: SqlitePool, profiles: Profiles) -> Result<Client> {
         .build()?)
 }
 
-async fn run(ctx: &WorkContext, a: &Turn, pool: &SqlitePool, profiles: Profiles) -> Result<()> {
+async fn run(
+    ctx: &WorkContext,
+    a: &Turn,
+    pool: &SqlitePool,
+    profiles: Profiles,
+    files: Files,
+) -> Result<()> {
     let client = ctx.client().unwrap();
     let mut tx = begin_sqlite_write(pool).await?;
     let mut c = match store::read(&mut tx, &a.owner, &a.id).await {
@@ -76,7 +84,7 @@ async fn run(ctx: &WorkContext, a: &Turn, pool: &SqlitePool, profiles: Profiles)
     c.save(&mut tx, client, &a.owner, &a.run).await?;
     tx.commit().await?;
     let (send, recv) = watch::channel(String::new());
-    let turn = p.turn(pool, &a.owner, &c, send);
+    let turn = p.turn(&files, &a.owner, &c, send);
     tokio::pin!(turn);
     let mut tick = interval(Duration::from_millis(180));
     let mut saved = String::new();

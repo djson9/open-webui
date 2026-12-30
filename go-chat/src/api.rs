@@ -208,14 +208,7 @@ async fn upload(
         name,
         mime: mime(&data)?.into(),
     };
-    sqlx::query("INSERT INTO files(owner,id,name,mime,data) SELECT id,?,?,?,? FROM accounts WHERE allowed=1 AND id=? RETURNING id")
-        .bind(&file.id)
-        .bind(&file.name)
-        .bind(&file.mime)
-        .bind(data.as_ref())
-        .bind(&s.id)
-        .fetch_one(&a.pool)
-        .await?;
+    a.files.upload(&s.id, &file, data).await?;
     Ok(Json(file))
 }
 async fn download(
@@ -223,7 +216,7 @@ async fn download(
     Extension(s): Extension<Session>,
     Path(key): Path<String>,
 ) -> Api<Response> {
-    let (name, mime, data) = store::file(&a.pool, &s.id, &key).await?;
+    let (name, mime, data) = a.files.get(&s.id, &key).await?;
     let mode = if mime.starts_with("image/") {
         "inline"
     } else {

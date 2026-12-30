@@ -2,6 +2,7 @@ mod accounts;
 mod api;
 mod auth;
 mod codex;
+mod files;
 mod google;
 mod profiles;
 mod store;
@@ -24,6 +25,7 @@ struct App {
     pool: SqlitePool,
     queue: riverqueue::Client,
     profiles: profiles::Profiles,
+    files: files::Files,
     google: Arc<auth::Google>,
 }
 impl App {
@@ -39,11 +41,14 @@ impl App {
             .await?;
         store::init(&pool).await?;
         auth::setup(&pool, &google.owner).await?;
+        let files = files::Files::open(pool.clone(), format!("{path}.files").into()).await?;
+        files.cleanup().await?;
         let profiles = profiles::Profiles::new(provider, format!("{path}.users").into())?;
-        let queue = worker::queue(pool.clone(), profiles.clone())?;
+        let queue = worker::queue(pool.clone(), profiles.clone(), files.clone())?;
         Ok(Self {
             pool,
             profiles,
+            files,
             queue,
             google: Arc::new(google),
         })
@@ -66,9 +71,13 @@ async fn main() -> Result<()> {
     );
     let mut run = app.queue.start()?;
     let db = app.pool.clone();
+    let files = app.files.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
+            if let Err(e) = files.cleanup().await {
+                eprintln!("Attachment cleanup: {e}")
+            }
             if let Err(e) = store::cleanup(&db).await {
                 eprintln!("cleanup: {e}")
             }

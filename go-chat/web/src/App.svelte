@@ -38,7 +38,7 @@
   import Textarea from './Textarea.svelte';
   import Markdown from './Markdown.svelte';
 
-  let configured = $state(true),
+  let configured = $state(null),
     loading = $state(true),
     account = $state(),
     panel = $state(),
@@ -122,8 +122,20 @@
   async function refresh() {
     history = await api('chats');
   }
+  async function checkSetup() {
+    try {
+      const r = await fetch('/auth/status', { cache: 'no-store' });
+      if (!r.ok) throw Error();
+      configured = (await r.json()).configured === true;
+    } catch {
+      configured = null;
+    }
+  }
   async function checkSession() {
-    if (!account) return;
+    if (!account) {
+      if (!loading && !configured && !document.hidden) await checkSetup();
+      return;
+    }
     try {
       const current = await api('me');
       if (current.linked !== account?.linked) location.reload();
@@ -147,7 +159,7 @@
       if (account) fail(e);
       else {
         clearDrafts();
-        configured = (await (await fetch('/auth/status')).json()).configured;
+        await checkSetup();
       }
     } finally {
       loading = false;
@@ -431,8 +443,17 @@
       {:else}<p>Sign in with your invited Google account.</p>{/if}
       <a href="/auth/login" class="primary">
         Continue with Google <ArrowRight size={17} />
-      </a>{:else}<p>Google sign-in is waiting for server setup.</p>
-      <button class="primary" onclick={() => location.reload()}>
+      </a>
+    {:else}
+      <p role="status">
+        {#if configured === false}
+          The administrator needs to connect a Google OAuth web client. Sign-in will appear here
+          automatically.
+        {:else}
+          Can’t reach the sign-in service. We’ll keep trying.
+        {/if}
+      </p>
+      <button class="primary" onclick={checkSetup}>
         Check again <RefreshCw />
       </button>{/if}
   </div>

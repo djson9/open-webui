@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+garde = { version = "0.23", features = ["derive", "email"] }
+object_store = { version = "0.14.3", default-features = false, features = ["fs"] }
 anyhow = "1"
 toml = "0.8"
 async-stream = "0.3"

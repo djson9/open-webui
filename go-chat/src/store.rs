@@ -1,5 +1,6 @@
 use crate::id;
 use anyhow::{Context, Result, ensure};
+use garde::Validate;
 use riverqueue::{Client, JobArgs, database::begin_sqlite_write};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqliteConnection, SqlitePool};
@@ -35,13 +36,18 @@ pub struct Chat {
     pub revision: i64,
     pub compacted: bool,
 }
-#[derive(Deserialize, Default)]
-#[serde(default)]
+#[derive(Deserialize, Default, Validate)]
+#[serde(default, deny_unknown_fields)]
 pub struct Action {
+    #[garde(length(bytes, min = 1, max = 32))]
     pub op: String,
+    #[garde(length(bytes, max = 96))]
     pub id: String,
+    #[garde(length(bytes, max = 100_000))]
     pub text: String,
+    #[garde(length(bytes, max = 159))]
     pub model: String,
+    #[garde(length(max = 5), inner(length(bytes, min = 1, max = 96)))]
     pub files: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, JobArgs, Serialize)]
@@ -56,6 +62,9 @@ pub async fn init(pool: &SqlitePool) -> Result<()> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(pool)
         .await?;
+    sqlx::raw_sql(include_str!("files.sql"))
+        .execute(pool)
+        .await?;
     riverqueue::migrate::SqliteMigrator::new(pool.clone())
         .migrate_up()
         .await?;
@@ -68,7 +77,6 @@ pub async fn cleanup(pool: &SqlitePool) -> Result<()> {
     sqlx::query("DELETE FROM sessions WHERE expires <= unixepoch()")
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM files WHERE created < unixepoch()-86400 AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.owner=files.owner AND instr(body,files.id)>0)").execute(pool).await?;
     Ok(())
 }
 pub async fn read(conn: &mut SqliteConnection, owner: &str, id: &str) -> Result<Chat> {
@@ -78,15 +86,6 @@ pub async fn read(conn: &mut SqliteConnection, owner: &str, id: &str) -> Result<
         .fetch_one(conn)
         .await?;
     Ok(serde_json::from_str(&body)?)
-}
-pub async fn file(pool: &SqlitePool, owner: &str, id: &str) -> Result<(String, String, Vec<u8>)> {
-    Ok(
-        sqlx::query_as("SELECT name,mime,data FROM files WHERE owner=? AND id=?")
-            .bind(owner)
-            .bind(id)
-            .fetch_one(pool)
-            .await?,
-    )
 }
 pub async fn history(pool: &SqlitePool, owner: &str) -> Result<Vec<serde_json::Value>> {
     let rows=sqlx::query("SELECT id,body->>'title' title,body->>'pinned' pinned,body->>'archived' archived,body->>'run' active,updated FROM chats WHERE owner=? ORDER BY updated DESC").bind(owner).fetch_all(pool).await?;
@@ -144,7 +143,6 @@ impl Chat {
             "send" => {
                 ensure!(!text.is_empty() || !files.is_empty(), "Empty message");
                 ensure!(self.pending.len() < 10, "Queue full");
-                ensure!(a.model.len() < 160, "Invalid model");
                 if self.id.is_empty() {
                     self.id = id();
                     self.title = title(if text.is_empty() {
@@ -271,6 +269,8 @@ pub async fn change(
     key: &str,
     a: Action,
 ) -> Result<Chat> {
+    a.validate()
+        .context("Invalid message. Check the length and attachment count.")?;
     let mut tx = begin_sqlite_write(pool).await?;
     // Recheck inside the write transaction in case access changed since
     // the request was authenticated.
@@ -286,17 +286,14 @@ pub async fn change(
         read(&mut tx, owner, key).await?
     };
     let before = c.run.clone();
-    ensure!(
-        a.files.len() <= 5 && a.text.len() <= 100000,
-        "Message too large"
-    );
     let mut files = vec![];
     for file in &a.files {
-        let (name, mime) = sqlx::query_as("SELECT name,mime FROM files WHERE owner=? AND id=?")
-            .bind(owner)
-            .bind(file)
-            .fetch_one(&mut *tx)
-            .await?;
+        let (name, mime) =
+            sqlx::query_as("SELECT name,mime FROM files WHERE owner=? AND id=? AND state='ready'")
+                .bind(owner)
+                .bind(file)
+                .fetch_one(&mut *tx)
+                .await?;
         files.push(File {
             id: file.clone(),
             name,
