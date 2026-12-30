@@ -46,7 +46,7 @@ For deployment, set `CHAT_ORIGIN` to the external HTTPS origin and proxy to the 
 
 ### Authentication and isolation
 
-The [openidconnect](https://docs.rs/openidconnect/4.1.1/openidconnect/) crate handles authorization code exchange with PKCE and verifies the signed Google ID token. Only `openid email` is requested. Each login uses a single-use state, a browser cookie, a nonce and a 10-minute expiry. The server checks the signature, issuer, audience, expiry, nonce, authorized party and verified address before creating a session. It discards Google tokens after sign-in.
+The [openidconnect](https://docs.rs/openidconnect/4.1.1/openidconnect/) crate handles authorization code exchange with PKCE and verifies the signed Google ID token. Only `openid email` is requested. Each login uses a single-use state, a browser cookie, a nonce and a 10-minute expiry. If the window expires, use **Continue with Google** again in that browser. A failed callback keeps its error status and the app removes the old callback URL from browser history. The server checks the signature, issuer, audience, expiry, nonce, authorized party and verified address before creating a session. It discards Google tokens after sign-in.
 
 [Axum middleware](https://docs.rs/axum/latest/axum/middleware/) checks the session on the API router, with separate owner and guest routes. Writes also require the expected Origin and account ID. [Axum Extra](https://docs.rs/axum-extra/latest/axum_extra/extract/cookie/struct.CookieJar.html) manages the HttpOnly, SameSite=Lax cookies. HTTPS adds Secure and the `__Host-` prefix. SQLite stores only a digest of the random session ID. Sessions last 30 days. Keep drafts in per-tab browser storage and clear them on logout.
 
