@@ -14,7 +14,15 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 | B12 | Archive chats | Hide an archived chat from the active sidebar. Let the user find it in an archive and restore it with its messages and attachments intact. |
 | C4 | Streaming replies | Display the answer as it arrives. |
 | C10 | **Edit assistant responses** | Edit a completed assistant message inline. Save the revised text or cancel the edit. Saved text persists after reload and is used as context for future replies. Saving an edit does not start a new generation. |
+| C28 | **Keep generating after navigation** | Once the server accepts a message, switching chats, leaving the page, refreshing or closing the tab must not cancel the reply. Save the result in the original conversation. |
 | E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. Supported formats are still open. |
+
+### C28 · Leaving and returning to a chat
+
+- Start a long reply in chat A, switch to chat B and send a message there. Both replies can progress independently. Each stays in its own conversation.
+- Return to chat A while its reply is in progress. Show the text generated so far and keep displaying new text without resending the prompt.
+- Return after generation ends. Show the saved reply once, or show the failure if the request failed.
+- Selecting **Stop** explicitly cancels the active reply in that chat. Disconnecting the browser only stops live updates to that browser.
 
 ## Wanted for v1
 
@@ -36,7 +44,7 @@ A separate chat is enough. This feature does not require a branch navigator or m
 - Allow removal of a pending message before it sends.
 - If generation fails or the user presses Stop, pause the queue so they can retry or resume deliberately.
 
-The proposed first version keeps pending messages in the current tab. Continuing generation or restoring the queue after closing the tab is a separate decision.
+Pending messages belong to their original chat when the user switches chats. C28 covers replies already in progress. Whether queued messages should start automatically after the user leaves the page remains open.
 
 ## Proposed defaults
 
@@ -53,13 +61,14 @@ These recommendations are open for revision.
 | Models | One configurable OpenAI-compatible endpoint, model discovery, a default model, a selector and switching within a conversation. Remember the last selection. |
 | Context | Default system prompt and a context limit that keeps recent turns. |
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
-| Backend | Go HTTP handlers, PostgreSQL, sqlc, Goose, embedded static frontend, server-sent events, local file storage and cleanup of unused files. |
+| Generation | Go runs each generation independently of the browser request. Store progress and final status in PostgreSQL. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
+| Backend | Go HTTP handlers, PostgreSQL, sqlc, Goose, embedded static frontend, local file storage and cleanup of unused files. |
 
 ## Open decisions
 
 - **Access** — Which Google accounts should be allowed to sign in?
 - **Editing history** — When editing an earlier turn, should later turns remain visible, be replaced or move into a separate chat?
-- **Queue lifetime** — Should pending sends survive navigating away, refreshing or closing the tab?
+- **Queue lifetime** — After a refresh or tab close, should pending messages send automatically, wait for confirmation or be discarded?
 - **Attachments** — Which formats, size limits and model capabilities are required? Is server-side PDF extraction needed?
 - **Model provider** — Which endpoint and models should be available at launch?
 
