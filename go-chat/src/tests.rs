@@ -184,6 +184,33 @@ async fn invalid_state_expired_session_and_cross_origin_are_rejected() -> Result
         .send()
         .await?;
     assert_eq!(cb.status(), 403);
+    assert_eq!(cb.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(cb.headers()["cache-control"], "no-store");
+    assert!(!cb.headers().contains_key("set-cookie"));
+    let html = cb.text().await?;
+    assert!(html.contains("/app.js") && !html.contains("state=wrong"));
+    let malformed = http
+        .get(format!("{origin}/auth/callback?code=sensitive-example"))
+        .send()
+        .await?;
+    assert_eq!(malformed.status(), 400);
+    assert_eq!(malformed.text().await?, html);
+    sqlx::query("INSERT INTO login_attempts VALUES (?,?,?,?,unixepoch()-1)")
+        .bind(auth::digest("old-state"))
+        .bind(auth::digest("old-browser"))
+        .bind("nonce")
+        .bind("verifier")
+        .execute(&pool)
+        .await?;
+    let expired = http
+        .get(format!(
+            "{origin}/auth/callback?state=old-state&code=unused"
+        ))
+        .header("Cookie", "oauth=old-browser")
+        .send()
+        .await?;
+    assert_eq!(expired.status(), 403);
+    assert_eq!(expired.text().await?, html);
     sqlx::query("INSERT INTO sessions VALUES (?,?,unixepoch()-30)")
         .bind(auth::digest("expired"))
         .bind("alex@example.org")

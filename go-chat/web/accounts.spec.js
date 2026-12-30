@@ -175,3 +175,28 @@ test('sign-in recovers from a network error and pending server setup without rel
   await page.clock.fastForward(16000);
   await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible();
 });
+
+test('stale Google callbacks stay rejected and offer a fresh sign-in', async ({ page }) => {
+  const result = await page.goto('/auth/callback?state=stale&code=private-example');
+  expect(result.status()).toBe(403);
+  await expect(page.getByRole('alert')).toContainText('expired or is invalid');
+  await expect(page).toHaveURL(origin + '/');
+  expect((await page.request.get('/api/me')).status()).toBe(401);
+  await expect(page.locator('body')).not.toContainText('private-example');
+  await identity(page.context(), 'alex');
+  await page.getByRole('link', { name: 'Continue with Google' }).click();
+  await expect(page.locator('#prompt')).toBeEditable();
+});
+
+test('cancelling Google sign-in clears the request and allows another attempt', async ({
+  page
+}) => {
+  const login = await page.request.get('/auth/login', { maxRedirects: 0 });
+  const state = new URL(login.headers().location).searchParams.get('state');
+  const callback = '/auth/callback?error=access_denied&state=' + encodeURIComponent(state);
+  await page.goto(callback);
+  await expect(page.getByRole('status')).toContainText('cancelled');
+  await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible();
+  expect((await page.request.get(callback)).status()).toBe(403);
+  expect((await page.request.get('/api/me')).status()).toBe(401);
+});

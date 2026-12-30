@@ -42,14 +42,20 @@ pub fn router(app: App) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::guard));
     Router::new()
         .nest("/api", protected)
-        .route("/auth/login", get(auth::login))
+        .route(
+            "/auth/login",
+            get(auth::login).layer(middleware::map_response(sign_in_result)),
+        )
         .route(
             "/auth/status",
             get(async |State(app): State<App>| {
                 Json(json!({"configured": app.google.configured()}))
             }),
         )
-        .route("/auth/callback", get(auth::callback))
+        .route(
+            "/auth/callback",
+            get(auth::callback).layer(middleware::map_response(sign_in_result)),
+        )
         .route(
             "/healthz",
             get(async |State(app): State<App>| {
@@ -86,6 +92,17 @@ pub fn router(app: App) -> Router {
 async fn index() -> Html<&'static str> {
     Html(include_str!("../web/dist/index.html"))
 }
+// Only browser navigations to sign-in and callback use this layer. Keep the
+// rejection status and discard any provider input in extractor errors.
+async fn sign_in_result(response: Response) -> Response {
+    let status = response.status();
+    if status.is_client_error() || status.is_server_error() {
+        (status, index().await).into_response()
+    } else {
+        response
+    }
+}
+
 async fn security(req: Request, next: Next) -> Response {
     let mut r = next.run(req).await;
     let h = r.headers_mut();

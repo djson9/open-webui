@@ -38,11 +38,22 @@
   import Textarea from './Textarea.svelte';
   import Markdown from './Markdown.svelte';
 
+  // Successful sign-ins redirect home. On rejection remove OAuth parameters
+  // before session checks, reloads or browser history can reuse this URL.
+  function signInResult() {
+    if (location.pathname === '/auth/callback' || location.pathname === '/auth/login') {
+      const result = location.pathname === '/auth/callback' ? 'invalid' : 'unavailable';
+      window.history.replaceState({}, '', '/');
+      return result;
+    }
+    return new URL(location.href).searchParams.get('login');
+  }
+
   let configured = $state(null),
     loading = $state(true),
     account = $state(),
     panel = $state(),
-    loginResult = new URL(location.href).searchParams.get('login'),
+    loginResult = signInResult(),
     history = $state.raw([]),
     chat = $state.raw(null),
     menu = $state(''),
@@ -436,6 +447,15 @@
     {#if configured}
       {#if loginResult === 'denied'}<p role="alert">
           This Google account doesn’t have access. Use an invited Gmail or Google Workspace address.
+        </p>
+      {:else if loginResult === 'invalid'}<p role="alert">
+          This sign-in link has expired or is invalid. Start again with Google.
+        </p>
+      {:else if loginResult === 'unavailable'}<p role="alert">
+          Couldn’t start Google sign-in. Please try again in a moment.
+        </p>
+      {:else if loginResult === 'cancelled'}<p role="status">
+          Google sign-in was cancelled. You can try again.
         </p>
       {:else if loginResult === 'failed'}<p role="alert">
           Google sign-in couldn’t be verified. Please try again.
