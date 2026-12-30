@@ -1,6 +1,6 @@
 # Go Chat feature scope
 
-Build a focused web chat app using selected Open WebUI frontend components and a Go backend based on Create Go App. The first release should cover sign-in, saved conversations, streaming replies and attachments.
+Build a focused web chat app using selected Open WebUI frontend components and a Rust backend using River and SQLite. The first release should cover sign-in, saved conversations, streaming replies and attachments.
 
 This document tracks product decisions. Feature IDs stay stable as the scope changes. The behaviors below are acceptance criteria to work toward, not a list of implemented features.
 
@@ -19,7 +19,7 @@ Build the required features first. Forking (C14) and queueing (C15) are the next
 | C4 | Streaming replies | Display the answer as it arrives. |
 | C10 | **Edit assistant responses** | Edit a completed assistant message inline. Save the revised text or cancel the edit. Saved text persists after reload and is used as context for future replies. Saving an edit does not start a new generation. |
 | C28, C29 | **Keep generating and reconnect** | Once the server accepts a message, switching chats, leaving the page, refreshing or closing the tab must not cancel the reply. Save the result in the original conversation. |
-| E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. Supported formats are still open. |
+| E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. See the attachment limits below. |
 | E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
 | F24 | **Codex subscription** | Let the owner send and stream replies using the Codex access included in their ChatGPT plan. No OpenAI API key is required. |
 | G10 | **Manual context compaction** | Choose **Compact context** in the current chat to free up context space before reaching the model limit. Keep the full saved conversation and attachments accessible. |
@@ -71,35 +71,33 @@ A separate chat is enough. This feature does not require a branch navigator or m
 - Allow removal of a pending message before it sends.
 - If generation fails or the user presses Stop, pause the queue so they can retry or resume deliberately.
 
-Pending messages belong to their original chat when the user switches chats. C28 covers replies already in progress. Whether queued messages should start automatically after the user leaves the page remains open.
+Pending messages belong to their original chat when the user switches chats. C28 covers replies already in progress. Queued messages continue to run in order after leaving or refreshing the page.
 
-## Proposed defaults
+## Current defaults
 
-These recommendations are open for revision.
+The [standalone build](../go-chat/README.md) targets one owner.
 
 | Area | Proposed scope |
 | --- | --- |
-| Account | Isolate data by Google account. Show the Google name and avatar. Support an optional email or domain allowlist. |
-| History | Group by date, generate titles, rename, delete, search titles and give each chat a stable URL. |
+| Account | Require a verified Google address matching the configured owner. Display an initial and the email username. |
+| History | Group by date, derive titles from the first prompt or filename, rename, delete, search titles and give each chat a stable URL. |
 | Composer | Multiline input, Enter to send, Shift+Enter for a newline, automatic resizing and local drafts. |
 | Message actions | Copy, stop, retry, regenerate and edit/resend user messages. Auto-scroll while following a reply and offer a jump to the latest message. |
 | Rendering | Markdown, tables, links, highlighted code with a copy button and expandable images. |
-| Attachments | File picker, drag and drop, clipboard images, multiple files, previews, removal before sending and original downloads. Start with images, plain text, source code and provider-supported PDFs. Enforce file size and type limits. |
+| Attachments | File picker, drag and drop, clipboard images, multiple files, previews, removal before sending and original downloads. Allow up to five PNG, JPEG or WebP images (8 MiB each) or UTF-8 text and source files (128 KiB each) per message. |
 | Models | Show models available through the connected Codex account. Remember the last selection. |
-| Context | Use the [Codex app server](https://developers.openai.com/codex/app-server/) method `thread/compact/start` for G10. Wait for the turn to finish before reporting success. Store the full conversation separately in PostgreSQL. |
+| Context | Use the [Codex app server](https://developers.openai.com/codex/app-server/) method `thread/compact/start` for G10. Wait for the turn to finish before reporting success. Store the full conversation separately in SQLite. |
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
-| Generation | Go runs each generation independently of the browser request. Store progress and final status in PostgreSQL. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
-| Codex integration | Have Go communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with built-in shell commands and file edits disabled. |
-| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a dedicated server-side `config.toml`. Go can generate the server entries at startup. Enable only the servers and tools selected for Go Chat. If a tool requires approval that the app cannot collect, decline the call and tell the user. |
-| Backend | Go HTTP handlers, PostgreSQL, sqlc, Goose, embedded static frontend, local file storage and cleanup of unused files. |
+| Generation | A River worker runs each generation independently of the browser request. Store progress and final status in SQLite. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
+| Codex integration | Have Rust communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with built-in shell commands and file edits disabled. |
+| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a server-side TOML file selected by `MCP_CONFIG`. Enable only the servers and tools selected for Go Chat. If a tool requires approval that the app cannot collect, decline the call and tell the user. |
+| Backend | Rust, Axum, SQLx, River, SQLite, embedded web assets and cleanup of unreferenced attachments. |
 
-## Open decisions
+## Implementation choices
 
-- **Access** — Which Google accounts should be allowed to sign in?
-- **Editing history** — When editing an earlier turn, should later turns remain visible, be replaced or move into a separate chat?
-- **Queue lifetime** — After a refresh or tab close, should pending messages send automatically, wait for confirmation or be discarded?
-- **Attachments** — Which upload limits and file formats should we support with the available Codex models?
-- **Additional providers** — Is a configurable OpenAI-compatible API endpoint also needed at launch?
+- Saving an assistant edit keeps later messages. Editing and resending a user message replaces subsequent turns after confirmation.
+- The live provider is Codex with a ChatGPT login. Additional providers can wait.
+- The initial release uses SQLite for both file contents and chat data.
 
 ## Deferred beyond v1
 

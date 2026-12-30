@@ -1,0 +1,11 @@
+.env
+.env.*
+target/
+*.db*
+*.sqlite*
+dist/
+work/
+playwright-report/
+test-results/
+.codex/
+mcp.toml
