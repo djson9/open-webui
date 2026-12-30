@@ -177,7 +177,7 @@ kbd {
   flex: 1;
   overflow: auto;
   margin-bottom: 8px;
-  padding-bottom: 180px;
+  padding-bottom: 208px;
   scrollbar-width: thin;
 }
 h4,
@@ -233,7 +233,7 @@ span {
   box-shadow: 0 5px 22px #0002;
   border-radius: 14px;
   padding: 5px;
-  width: 165px;
+  width: 186px;
 }
 .popup button {
   width: 100%;

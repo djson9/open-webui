@@ -14,6 +14,11 @@ test('chat lifecycle', async ({ page: p }) => {
   await btn('Send').click();
   await expect(btn('Stop')).toBeVisible();
   await expect(p).toHaveTitle('Plan a weekend trip · Chat');
+  const actions = btn('Actions for Plan a weekend trip');
+  await expect(btn('Compact context')).toHaveCount(0);
+  await actions.click();
+  await expect(btn('Compact context')).toBeDisabled();
+  await actions.click();
   await input.fill('Add code');
   await btn('Queue message').click();
   await expect(btn('Remove pending message')).toBeVisible();
@@ -26,13 +31,16 @@ test('chat lifecycle', async ({ page: p }) => {
   await expect(p.getByText('Updated answer')).toBeVisible();
   await p.reload();
   await expect(p.getByText('Updated answer')).toBeVisible();
+  await expect(btn('Compact context')).toHaveCount(0);
+  await actions.click();
+  await expect(p.locator('header').getByRole('button', { name: 'Compact context' })).toHaveCount(0);
   await btn('Compact context').click();
   await expect(p.getByText('Context compacted')).toBeVisible();
   await btn('Fork from here').first().click();
   await expect(p.locator('.title', { hasText: 'Fork · Plan a weekend trip' })).toBeVisible();
   await expect(p.getByText('Updated answer')).toHaveCount(0);
-  const actions = btn('Actions for Plan a weekend trip');
   await actions.click();
+  await expect(btn('Compact context')).toHaveCount(0);
   await btn('Pin').click();
   await expect(p.getByText('Pinned', { exact })).toBeVisible();
   await actions.click();
@@ -54,6 +62,7 @@ test('chat lifecycle', async ({ page: p }) => {
   await expect(p.getByText('Stopped', { exact })).toBeVisible();
   await p.setViewportSize({ width: 375, height: 760 });
   await expect(btn('Open sidebar')).toBeVisible();
+  await expect(btn('Compact context')).toHaveCount(0);
   await expect.poll(() => p.evaluate(() => document.body.scrollWidth)).toBe(375);
   await btn('Open sidebar').click();
   await btn('Sign out').click();

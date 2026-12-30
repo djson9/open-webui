@@ -520,9 +520,14 @@
               <button
                 class="more"
                 aria-label={'Actions for ' + h.title}
+                aria-expanded={menu === h.id}
                 onclick={(e) => {
                   e.stopPropagation();
                   menu = menu === h.id ? '' : h.id;
+                  if (menu)
+                    tick().then(() =>
+                      document.querySelector('.popup')?.scrollIntoView({ block: 'nearest' })
+                    );
                 }}
               >
                 <Ellipsis />
@@ -533,6 +538,17 @@
                     {#if h.pinned}<PinOff />Unpin{:else}<Pin />Pin{/if}
                   </button>
                   <button onclick={() => rename(h)}><Pencil />Rename</button>
+                  {#if account.linked && chat?.id === h.id}
+                    <button
+                      disabled={!!chat.run}
+                      onclick={() => {
+                        if (small) sidebar = false;
+                        action('compact', {}, h.id);
+                      }}
+                    >
+                      <Layers />Compact context
+                    </button>
+                  {/if}
                   <button onclick={() => action('archive', {}, h.id)}>
                     {#if archive}<ArchiveRestore />Restore{:else}<Archive />Archive{/if}
                   </button>
@@ -629,29 +645,23 @@
               </option>{/if}{#each models as m}<option value={m}>{m}</option>{/each}
           </select><ChevronDown size={15} />
         </label>{/if}
-      <div class="right row">
-        {#if chat && account.linked}<button
-            disabled={!!chat.run}
-            aria-label="Compact context"
-            title="Compact context"
-            onclick={() => action('compact')}
-          >
-            <Layers />{#if !small}Compact{/if}
-          </button>{/if}<button
-          title="New chat"
-          aria-label="Start new conversation"
-          onclick={() => navigate()}
-        >
-          <SquarePen />
-        </button>
-      </div>
+      <button
+        class="right"
+        title="New chat"
+        aria-label="Start new conversation"
+        onclick={() => navigate()}
+      >
+        <SquarePen />
+      </button>
     </header>
     {#if chat}
       <div
         class="transcript"
         bind:this={scrollbox}
-        onscroll={() =>
-          (stick = scrollbox.scrollHeight - scrollbox.scrollTop - scrollbox.clientHeight < 90)}
+        onscroll={(event) => {
+          const box = event.currentTarget;
+          if (box === scrollbox) stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+        }}
       >
         <section>
           {#each chat.messages as m, i (m.id)}

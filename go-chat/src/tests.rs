@@ -321,6 +321,52 @@ async fn verified_google_subject_cannot_be_reassigned() -> Result<()> {
 }
 
 #[tokio::test]
+async fn denied_account_switch_only_revokes_the_current_browser() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = App::new(
+        dir.path().join("db").to_str().unwrap(),
+        provider(dir.path()),
+        google(""),
+    )
+    .await?;
+    let admin = google::Identity {
+        email: "alex@example.org".into(),
+        email_verified: true,
+        sub: "admin-subject".into(),
+        hd: Some("example.org".into()),
+    };
+    let other = auth::sign_in(&a.pool, &admin, None).await?.unwrap();
+    for denied in [
+        google::Identity {
+            email: "guest@example.org".into(),
+            sub: "uninvited".into(),
+            ..admin.clone()
+        },
+        google::Identity {
+            sub: "new-owner-of-address".into(),
+            ..admin.clone()
+        },
+        google::Identity {
+            email_verified: false,
+            ..admin.clone()
+        },
+    ] {
+        let previous = auth::sign_in(&a.pool, &admin, None).await?.unwrap();
+        let result = auth::sign_in(&a.pool, &denied, Some(auth::digest(&previous))).await?;
+        assert!(result.is_none());
+        let sessions: Vec<String> = sqlx::query_scalar("SELECT digest FROM sessions")
+            .fetch_all(&a.pool)
+            .await?;
+        assert_eq!(sessions, [auth::digest(&other)]);
+        let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts")
+            .fetch_one(&a.pool)
+            .await?;
+        assert_eq!(accounts, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_first_login_pins_only_one_subject() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db = temp.path().join("identity.sqlite");

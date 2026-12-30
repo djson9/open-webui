@@ -13,7 +13,7 @@ Build the required features first. The build also includes forking (C14) and que
 | ID | Feature | Expected behavior |
 | --- | --- | --- |
 | A1–A3 | Google sign-in only for Chat | Use Google OAuth with OpenID Connect. Let each invited person choose their own Google account, stay signed in across reloads and sign out. Do not offer passwords, registration forms or other ways to sign in to the app. |
-| A4 | Invitations | The owner can add a Google email address, copy the private link and revoke access. Only the owner and invited people can use the app. Revoking access ends sessions, stops running replies, pauses queues and disconnects the invited person’s Codex profile. |
+| A4 | Invitations | The owner is the sole admin. In **Manage access**, the admin can add a Google email, copy the private link and revoke access. Only the owner and invited people can use the app. Revoking access ends sessions, stops running replies, pauses queues and disconnects the invited person’s Codex profile. |
 | B1–B3 | Saved conversations | Start a chat, send messages and reopen it from the sidebar. Keep each user's history private. |
 | B11 | Pin chats | Pin a chat above recent conversations. Unpin it to return it to the normal list. Remember the choice across sessions. |
 | B12 | Archive chats | Hide an archived chat from the active sidebar. Let the user find it in an archive and restore it with its messages and attachments intact. |
@@ -23,7 +23,7 @@ Build the required features first. The build also includes forking (C14) and que
 | E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. See the attachment limits below. |
 | E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
 | F24 | **Codex subscription** | Each user sends and streams replies through the Codex access included in their own ChatGPT plan. No OpenAI API key is required. |
-| G10 | **Manual context compaction** | Choose **Compact context** in the current chat to free up context space before reaching the model limit. Keep the full saved conversation and attachments accessible. |
+| G10 | **Manual context compaction** | Use the current chat’s **…** menu in the sidebar and choose **Compact context** to free up context space before reaching the model limit. Keep the full saved conversation and attachments accessible. |
 | I5 | **Model Context Protocol (MCP)** | Let the operator add an MCP server through backend code or configuration. Codex can call its enabled tools in chat without changes to the frontend. |
 
 ### C28, C29 · Leaving and returning to a chat

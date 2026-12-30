@@ -125,8 +125,8 @@
 
   {#if account.admin}
     <p>
-      Allow a Gmail or Google Workspace address. Each person uses their own Codex subscription and
-      sees only their own chats.
+      Only the Google accounts listed here can sign in. Add a Gmail or Google Workspace address to
+      invite someone. Each person sees only their own chats.
     </p>
     <form
       class="row"
@@ -150,7 +150,7 @@
     <div class="member-list">
       <div class="row member">
         <span title={account.email}>{account.email}</span>
-        <small class="right badge">Owner</small>
+        <small class="right badge">Admin</small>
       </div>
       {#each members as m (m.email)}
         <div class="row member">
@@ -188,7 +188,8 @@
     </div>
     <div class="share-box">
       <p>
-        Share this link directly. No email is sent. Recipients also need access to this network.
+        Copy the link and send it to the person you added. Chat doesn’t send email. They also need
+        access to this network.
       </p>
       <div class="row">
         <span>{location.origin}</span>

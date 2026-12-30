@@ -200,3 +200,27 @@ test('cancelling Google sign-in clears the request and allows another attempt', 
   expect((await page.request.get(callback)).status()).toBe(403);
   expect((await page.request.get('/api/me')).status()).toBe(401);
 });
+
+test('a rejected Google account switch cannot keep the previous admin session', async ({
+  page,
+  browser
+}) => {
+  const other = await browser.newContext({ baseURL: origin });
+  try {
+    const separate = await other.newPage();
+    await login(separate, 'alex');
+    await expect(button(separate, 'Manage access')).toBeVisible();
+    await login(page, 'alex');
+    await expect(button(page, 'Manage access')).toBeVisible();
+
+    await identity(page.context(), 'devon');
+    await page.goto('/auth/login');
+    expect((await page.request.get('/api/me')).status()).toBe(401);
+    expect((await page.request.get('/api/members')).status()).toBe(401);
+    await expect(page.getByRole('alert')).toContainText('doesn’t have access');
+    await expect(button(page, 'Manage access')).toHaveCount(0);
+    expect((await me(other)).admin).toBe(true);
+  } finally {
+    await other.close();
+  }
+});

@@ -93,7 +93,11 @@ pub async fn callback(
         .await
         .map_err(|_| UNAVAILABLE)?
     else {
-        return Ok((jar, Redirect::to("/?login=denied")).into_response());
+        return Ok((
+            jar.add(cfg.cookie("session", String::new(), 0)),
+            Redirect::to("/?login=denied"),
+        )
+            .into_response());
     };
     Ok((
         jar.add(cfg.cookie("session", session, 2592000)),
@@ -141,26 +145,32 @@ pub async fn sign_in(
 ) -> anyhow::Result<Option<String>> {
     let email = user.email.to_ascii_lowercase();
     let sub = user.sub.as_str();
+    // A verified Google account selection replaces the identity in this browser,
+    // even when the new address has no invitation. Leave other devices alone.
+    let mut tx = begin_sqlite_write(pool).await?;
+    if let Some(previous) = previous {
+        sqlx::query("DELETE FROM sessions WHERE digest=?")
+            .bind(previous)
+            .execute(&mut *tx)
+            .await?;
+    }
     if !user.email_verified
         || !sub.is_ascii()
         || sub.is_empty()
         || sub.len() > 255
         || !(email.ends_with("@gmail.com") || user.hd.as_deref().is_some_and(|h| !h.is_empty()))
     {
+        tx.commit().await?;
         return Ok(None);
     }
-    let mut tx = begin_sqlite_write(pool).await?;
     let account: Option<String> = sqlx::query_scalar("UPDATE accounts SET google_sub=? WHERE email=? AND allowed=1 AND (google_sub IS NULL OR google_sub=?) AND NOT EXISTS (SELECT 1 FROM accounts WHERE google_sub=? AND email<>?) RETURNING id")
         .bind(sub).bind(&email).bind(sub).bind(sub).bind(&email)
         .fetch_optional(&mut *tx).await?;
     let Some(account) = account else {
+        tx.commit().await?;
         return Ok(None);
     };
     let session = format!("{}{}", id(), id());
-    sqlx::query("DELETE FROM sessions WHERE digest=?")
-        .bind(previous)
-        .execute(&mut *tx)
-        .await?;
     sqlx::query("INSERT INTO sessions VALUES(?,?,unixepoch()+2592000)")
         .bind(digest(&session))
         .bind(account)
