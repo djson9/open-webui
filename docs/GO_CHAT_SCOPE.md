@@ -16,6 +16,7 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 | C10 | **Edit assistant responses** | Edit a completed assistant message inline. Save the revised text or cancel the edit. Saved text persists after reload and is used as context for future replies. Saving an edit does not start a new generation. |
 | C28 | **Keep generating after navigation** | Once the server accepts a message, switching chats, leaving the page, refreshing or closing the tab must not cancel the reply. Save the result in the original conversation. |
 | E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. Supported formats are still open. |
+| E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
 
 ### C28 · Leaving and returning to a chat
 
