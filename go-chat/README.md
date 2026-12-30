@@ -6,7 +6,7 @@ An invitation-only web chat using Rust, Axum, River, SQLite and the Codex app se
 
 ## Build
 
-Use Rust 1.95 or later, Node 22.12 or later with npm, and a Codex CLI that supports `app-server`. The tested CLI is 0.180.0. Use a private data directory and run only one instance per database.
+Use Rust 1.95 or later, Node 22.12 or later with npm, and the native Codex CLI. The tested CLI is 0.180.0. Invited conversations require the experimental `isolatedDynamicTools` capability in `app-server`. Use a private data directory and run only one instance per database.
 
 ```sh
 npm --prefix web ci
@@ -20,7 +20,7 @@ Rebuild the web assets before compiling Rust whenever the client changes. Node i
 
 1. Configure one **Web application** client for the server in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Register `<CHAT_ORIGIN>/auth/callback` as the exact redirect URI. Choose an External audience when inviting people outside your organization. The app asks for only `openid email`, which falls under [Google’s exception for basic sign-in](https://support.google.com/cloud/answer/15549945?hl=en). Invitations are managed in Chat. Revisit the test audience before adding other Google scopes. See [Google’s client setup](https://developers.google.com/workspace/guides/create-credentials).
 2. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` through the service environment. Keep both out of source control. The login page rechecks the server every 15 seconds while setup is pending. Individual users only choose their own Google account.
-3. Sign in as the service operator with `codex login` using ChatGPT and confirm with `codex login status`. Only `CHAT_OWNER` can use this connection. Set a dedicated `CODEX_HOME` to separate the app’s history and settings from your interactive CLI.
+3. Set a dedicated `CODEX_HOME` directory for the service. Use the CLI’s file credential store, sign in with ChatGPT using `codex login` and confirm with `codex login status`. Keep this directory and the login private. The server runs Codex for the owner and invited accounts. See the [Codex authentication guide](https://learn.chatgpt.com/docs/auth).
 4. Set the environment and start the binary. For local development, register the same loopback origin and callback with Google.
 
 ```sh
@@ -40,19 +40,24 @@ For deployment, set `CHAT_ORIGIN` to the external HTTPS origin and proxy to the 
 
 - The only admin is `CHAT_OWNER`. Open the sidebar, choose **Manage access**, enter a Gmail or Google Workspace address and choose **Add**. A person is listed as **Awaiting first sign-in** until the first successful sign-in changes their status to **Joined**. Copy the chat link and share it with the recipient yourself. Adding an address sends no email and does not grant network access.
 - Each person signs in with their own Google account. On first use, the app binds the approved address to the stable Google subject. An address later assigned to another Google account cannot open the previous account’s history. Google must be [authoritative for the verified email](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). Changing `CHAT_OWNER` for an existing database fails closed.
-- An invited person chooses **Connect Codex** and enters the displayed one-time code on [OpenAI’s device page](https://auth.openai.com/codex/device). The person needs their own eligible ChatGPT plan with [device sign-in available](https://developers.openai.com/codex/auth/). Only use a code started in your own session. Never send it to another person.
-- The connection persists across app sign-outs. **Disconnect Codex** removes the local Codex profile, including cached credentials. Chats and attachments remain available. The next linked profile rebuilds context from saved messages.
-- **Remove** followed by **Revoke** ends all sessions for that person, stops active replies, pauses pending messages and disconnects Codex. Reinviting that same Google identity restores their history and requires a new Codex connection.
+- After Google sign-in an invited person goes straight to the composer. The host’s Codex connection runs replies and compaction. Each account has its own chats, files, queue, and model preference. Only the owner manages invitations and uses MCP.
+- **Remove** followed by **Revoke** ends the person’s sessions, stops active replies, and pauses queued work. Reinviting the same Google identity restores the saved history. A paused queue requires an explicit resume.
+
+### Subscription and trust
+
+Every invite allows another person to use the host’s available Codex capacity. The service uses ChatGPT authentication exclusively. If it expires or runs out of capacity, the request fails and the queue pauses. Chat never falls back to API billing. Existing workspace credit settings still apply. This app does not create workspace memberships or add seats.
+
+Review the terms for your plan before offering access. [OpenAI’s Services Agreement](https://openai.com/policies/services-agreement/) assigns an end-user account to one person. [Business usage allowances](https://help.openai.com/en/articles/20001155-managing-credits-and-spend-controls-in-chatgpt-business) are per member. The application’s technical isolation does not establish permission to share an individual seat.
 
 ### Authentication and isolation
 
 The [openidconnect](https://docs.rs/openidconnect/4.1.1/openidconnect/) crate handles authorization code exchange with PKCE and verifies the signed Google ID token. Only `openid email` is requested. Each login uses a single-use state, a browser cookie, a nonce and a 10-minute expiry. If the window expires, use **Continue with Google** again in that browser. A failed callback keeps its error status and the app removes the old callback URL from browser history. The server checks the signature, issuer, audience, expiry, nonce, authorized party and verified address before creating a session. It discards Google tokens after sign-in.
 
-[Axum middleware](https://docs.rs/axum/latest/axum/middleware/) checks the session on the API router, with separate owner and guest routes. Writes also require the expected Origin and account ID. [Axum Extra](https://docs.rs/axum-extra/latest/axum_extra/extract/cookie/struct.CookieJar.html) manages the HttpOnly, SameSite=Lax cookies. HTTPS adds Secure and the `__Host-` prefix. SQLite stores only a digest of the random session ID. Sessions last 30 days. Keep drafts in per-tab browser storage and clear them on logout.
+[Axum middleware](https://docs.rs/axum/latest/axum/middleware/) checks the session on the API router, with an additional owner check for the invitation list. Writes also require the expected Origin and account ID. [Axum Extra](https://docs.rs/axum-extra/latest/axum_extra/extract/cookie/struct.CookieJar.html) manages the HttpOnly, SameSite=Lax cookies. HTTPS adds Secure and the `__Host-` prefix. SQLite stores only a digest of the random session ID. Sessions last 30 days. Keep drafts in per-tab browser storage and clear them on logout.
 
-Each guest connection has an isolated working directory, home, temporary directory and Codex credential store under `<CHAT_DB>.users/`. Never publish or commit this directory. The CLI stores guest credentials on the server. The operator must protect the host, database and backups. This deployment is for trusted users on a private network. Conversations are visible to the server operator at the filesystem level.
+The trusted server CLI keeps the only Codex login. Chat exposes no Codex sign-in, sign-out, credentials, raw RPC, or thread selection to the browser. The owner’s conversations can resume persistent CLI threads. Each invited turn starts a fresh ephemeral thread with explicit instructions, no inherited context, no tools, and no host environment. Chat checks the CLI’s isolation response before sending the current prompt or prior messages. An unsupported CLI fails the request. Saved history and attachments are read under the signed-in account. The CLI only receives the relevant conversation. For an invited user, **Compact context** saves a short recap in SQLite for reuse in future turns. Editing a message covered by a recap invalidates it.
 
-On macOS guest processes also run under the bundled `guest.sb` profile using `/usr/bin/sandbox-exec`. Use the standalone native Codex executable on the service PATH. The profile limits writes to the guest directory, restricts network access and blocks reads from other profiles, operator data and home directories. Other platforms need their own host isolation for a comparable boundary.
+On macOS, the bundled `isolated.sb` policy runs the native CLI via `/usr/bin/sandbox-exec` for invited accounts. Each invocation uses a disposable work directory, home, temp directory, SQLite state and logs. The trusted CLI can read the server’s login, configuration, model cache and installation ID. It can update the installation ID. It cannot read the owner’s conversation files or other invocations’ private state. Other platforms need an equivalent host sandbox. The operator can access data on disk and must protect the service host, database, attachment tree, and backups. Use a private network and trusted invitees.
 
 ## MCP
 
@@ -77,7 +82,7 @@ Start a new chat and ask Codex to call `read_sample`. Expect `orchid-264`. Remov
 - Limit uploads to five files per message. PNG, JPEG and WebP have an 8 MiB limit each. UTF-8 text and source files have a 128 KiB limit each. PDF extraction and other binary files are outside this build.
 - [Garde](https://docs.rs/garde/) validates submitted actions and invitation addresses. The server checks file type, size and ownership separately.
 - [object_store](https://docs.rs/object_store/) holds attachment bytes under `<CHAT_DB>.files/`. SQLite stores the owner, display name, type, size, checksum and state. On upgrade the server copies old SQLite blobs, verifies every byte, and only then removes the old row. If copying fails, keep both locations together and restart after correcting the error. Cleanup runs hourly and removes unreferenced attachments after 24 hours.
-- Back up SQLite and the matching `<CHAT_DB>.files/` tree together. Pause writes for a consistent snapshot and use the SQLite online backup API or `.backup` command to include WAL data. Protect `<CHAT_DB>.users/` as credentials or leave it out and have guests reconnect. The Codex CLI keeps separate provider-side thread state under its home. Deleting an app conversation does not erase Codex's own history. Keep the database, host account, Codex home and backups private.
+- Back up SQLite and the matching `<CHAT_DB>.files/` tree together. Pause writes for a consistent snapshot and use the SQLite online backup API or `.backup` command to include WAL data. Earlier releases used `<CHAT_DB>.users/` for individual logins. This version ignores those credentials. Protect any legacy directories during upgrades. The Codex CLI keeps separate thread state for the owner under its home. Deleting an app conversation does not erase Codex's own history. Keep the database, host account, Codex home and backups private.
 
 ## Test
 
@@ -89,12 +94,11 @@ cargo clippy --locked --all-targets -- -D warnings
 
 The tests use disposable SQLite files, a signed local OpenID Connect fixture and a Python 3 stdio double. Put OpenSSL 3 or later on PATH for ephemeral test keys. The browser fixture listens only on loopback port 18769 in a test build. Set `CHROMIUM_PATH` for an existing Chromium executable. Test-only endpoints are absent from release builds.
 
-Opt-in checks use an authenticated Codex CLI. The subscription check sends two small real prompts, checks a text attachment and compacts a thread between turns, which uses plan capacity. The MCP check calls the local sample tool and verifies removal. The guest CLI check expects a fresh signed-out profile. The device check requests a real code, then cancels without completing authorization. Google discovery reads public metadata and keys.
+The following checks are opt-in. The two subscription checks use real plan capacity for sample prompts, a text attachment and compaction. One exercises the owner’s persistent thread and the other uses an isolated turn with a synthetic invited identity. The MCP check tests the owner’s local sample tool and verifies removal. Google discovery reads public metadata and keys.
 
 ```sh
-cargo test --locked subscription -- --ignored
+cargo test --locked codex::tests::subscription -- --ignored --exact
+cargo test --locked codex::tests::invited_subscription -- --ignored --exact
 cargo test --locked mcp_tool -- --ignored
-cargo test --locked isolated_cli -- --ignored
-cargo test --locked device_handshake -- --ignored
 cargo test --locked google_discovery -- --ignored
 ```

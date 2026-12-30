@@ -732,8 +732,7 @@ dialog input:focus {
   border-radius: 20px;
   font-weight: 550;
 }
-.share-box,
-.code-box {
+.share-box {
   background: var(--side);
   padding: 13px 14px;
   margin: 12px 0 0;
@@ -751,20 +750,6 @@ dialog input:focus {
 .share-box button {
   color: var(--accent);
 }
-.code-box {
-  margin: 20px 0 14px;
-}
-.code-box strong {
-  font:
-    600 20px ui-monospace,
-    monospace;
-  letter-spacing: 2px;
-}
-.waiting {
-  justify-content: center;
-  font-size: 13px;
-  margin-bottom: 0;
-}
 dialog [role='alert'] {
   margin: 14px 0 0;
 }
@@ -777,20 +762,8 @@ dialog [role='alert'] {
 .welcome p {
   max-width: 390px;
 }
-.welcome.connect {
-  margin: auto;
-  padding-bottom: 8vh;
-}
-.connect small {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  margin-top: 15px;
-}
 .account b {
   flex-shrink: 0;
-}
-.disconnected {
-  margin: 0 auto 12px;
 }
 @media (max-width: 480px) {
   dialog {

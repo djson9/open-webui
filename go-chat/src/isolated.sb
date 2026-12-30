@@ -17,3 +17,8 @@
 (allow file-read-data file-map-executable process-exec (literal (param "CODEX")))
 (allow file-read-data file-write* (subpath (param "PROFILE")) (literal "/dev/null"))
 (allow network-outbound (remote tcp "*:443") (remote unix-socket (path "/private/var/run/mDNSResponder")))
+; Only the trusted CLI needs these files. The caller has no shell or RPC access.
+(allow file-read-data (literal (param "AUTH")) (literal (param "CONFIG"))
+    (literal (param "INSTALL")) (literal (param "MODELS")))
+; The CLI may open its installation ID read/write during startup.
+(allow file-write-data (literal (param "INSTALL")))

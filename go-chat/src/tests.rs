@@ -8,7 +8,7 @@ fn provider(dir: &std::path::Path) -> codex::Provider {
         cwd: dir.to_owned(),
         program: std::fs::canonicalize("web/mock-codex.py").unwrap(),
         mcp: None,
-        guest: false,
+        scratch: None,
     }
 }
 fn google(origin: &str) -> auth::Google {
@@ -46,17 +46,21 @@ async fn read(a: &App, key: &str) -> Result<store::Chat> {
     let mut conn = a.pool.acquire().await?;
     store::read(&mut conn, "owner", key).await
 }
-async fn done(a: &App, key: &str) -> Result<store::Chat> {
-    tokio::time::timeout(Duration::from_secs(20), async {
+async fn settled(a: &App, who: &str, id: &str) -> Result<store::Chat> {
+    tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let c = read(a, key).await?;
+            let c = store::read(&mut *a.pool.acquire().await?, who, id).await?;
             if c.run.is_empty() {
                 return Ok(c);
             }
-            tokio::time::sleep(Duration::from_millis(80)).await
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
     .await?
+}
+
+async fn done(a: &App, key: &str) -> Result<store::Chat> {
+    settled(a, auth::OWNER, key).await
 }
 
 #[tokio::test]
@@ -390,40 +394,26 @@ async fn concurrent_first_login_pins_only_one_subject() -> Result<()> {
 }
 
 #[tokio::test]
-async fn isolated_profiles_cannot_inherit_owner_credentials_or_mcp() -> Result<()> {
+async fn invited_turns_have_private_workdirs_but_no_personal_login_or_mcp() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut host = provider(temp.path());
     host.mcp = Some(temp.path().join("private-config"));
-    let profiles = profiles::Profiles::new(host, temp.path().join("users"))?;
-    assert!(profiles.start(auth::OWNER).is_err());
-    for key in [
-        None,
-        Some("owner"),
-        Some("../owner"),
-        Some("abcdefghijklmnopqrstuvwx"),
-    ] {
-        assert!(profiles.get("guest", key).is_err());
-    }
-    let p = profiles.start("blair")?;
-    assert!(profiles.start("blair").is_err());
-    let q = profiles.start("chris")?;
-    let a = p.provider()?;
-    let b = q.provider()?;
-    assert_ne!(a.home, b.home);
-    assert!(a.guest && b.guest && a.mcp.is_none() && b.mcp.is_none());
-    assert!(a.models().await.is_err());
-    let key = p.key().to_owned();
-    std::fs::write(a.home.join("fixture-linked"), [])?;
+    let owner = host.for_account(auth::OWNER)?;
+    assert!(owner.mcp.is_some() && owner.scratch.is_none());
+    let a = host.for_account("blair")?;
+    let b = host.for_account("chris")?;
+    assert_eq!(a.home, owner.home);
+    assert_ne!(a.cwd, b.cwd);
+    assert!(a.mcp.is_none() && b.mcp.is_none());
+    assert!(a.for_account(auth::OWNER).is_err());
+    assert!(host.for_account("").is_err());
     assert!(!a.models().await?.is_empty());
-    assert!(b.models().await.is_err());
-    let path = b.home.clone();
-    drop(q);
-    assert!(!path.exists());
-    p.keep();
-    assert!(a.home.exists());
-    profiles.discard(&key).await?;
-    assert!(!a.home.exists());
-    assert!(profiles.discard("owner").await.is_err());
+    assert!(!b.models().await?.is_empty());
+    let work = b.scratch.as_ref().unwrap().path().to_owned();
+    assert!(!work.join(".codex/auth.json").exists());
+    drop(b);
+    assert!(!work.exists());
+    assert!(a.cwd.exists());
     Ok(())
 }
 
@@ -453,14 +443,7 @@ async fn every_api_route_requires_an_active_session() -> Result<()> {
         assert_eq!(r.status(), 401, "GET {path}");
         assert_eq!(r.headers()["cache-control"], "no-store");
     }
-    for path in [
-        "members",
-        "codex/connect",
-        "codex/disconnect",
-        "logout",
-        "chat/new",
-        "files",
-    ] {
+    for path in ["members", "logout", "chat/new", "files"] {
         let r = http
             .post(format!("{origin}/api/{path}"))
             .header("Origin", &origin)
@@ -488,5 +471,169 @@ async fn old_owner_files_move_to_the_bound_owner_before_copying() -> Result<()> 
     let app = App::new(path.to_str().unwrap(), provider(dir.path()), google("")).await?;
     assert_eq!(app.files.get("owner", "file").await?.2, b"AB");
     assert!(app.files.get("alex@example.org", "file").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn unverified_and_revoked_invitations_cannot_spend_the_server_allowance() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("chat.db");
+    let open = || App::new(db.to_str().unwrap(), provider(temp.path()), google(""));
+    let a = open().await?;
+    sqlx::query("INSERT INTO accounts(id,email) VALUES('invited','blair@example.org')")
+        .execute(&a.pool)
+        .await?;
+    let send = || action("send", "", "private question");
+    assert!(
+        store::change(&a.pool, &a.queue, "invited", "new", send())
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE accounts SET google_sub='synthetic-sub' WHERE id='invited'")
+        .execute(&a.pool)
+        .await?;
+    let c = store::change(&a.pool, &a.queue, "invited", "new", send()).await?;
+    store::change(&a.pool, &a.queue, "invited", &c.id, send()).await?;
+    sqlx::query("UPDATE accounts SET allowed=0 WHERE id='invited'")
+        .execute(&a.pool)
+        .await?;
+    a.pool.close().await;
+    let a = open().await?;
+    let mut work = a.queue.start()?;
+    let result = settled(&a, "invited", &c.id).await?;
+    assert_eq!(result.error, "Access removed.");
+    assert_eq!(result.pending.len(), 1);
+    assert!(result.thread.is_empty());
+    assert!(result.messages.last().unwrap().text.is_empty());
+    assert!(
+        store::change(&a.pool, &a.queue, "invited", "new", send())
+            .await
+            .is_err()
+    );
+    work.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn isolated_turns_fail_closed_without_exposing_the_operator_or_retrying() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let a = App::new(
+        temp.path().join("db").to_str().unwrap(),
+        provider(temp.path()),
+        google(""),
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO accounts(id,email,google_sub) VALUES('invited','blair@example.org','s')",
+    )
+    .execute(&a.pool)
+    .await?;
+    let mut work = a.queue.start()?;
+    for fault in [
+        "fixture-signed-out",
+        "fixture-unsupported",
+        "fixture-network",
+        "fixture-rejected",
+        "bad-model",
+    ] {
+        let path = temp.path().join(fault);
+        std::fs::write(&path, [])?;
+        let mut msg = action("send", "", "Synthetic prompt");
+        if fault == "bad-model" {
+            msg.model = "unexpected-provider".into();
+        }
+        let c = store::change(&a.pool, &a.queue, "invited", "new", msg).await?;
+        let result = settled(&a, "invited", &c.id).await?;
+        assert!(result.error.contains("contact the Chat admin"), "{fault}");
+        assert!(!result.error.contains("example.org"));
+        assert!(result.messages[1].failed && result.messages[1].text.is_empty());
+        assert!(result.thread.is_empty());
+        std::fs::remove_file(path)?;
+    }
+    work.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invited_history_is_scoped_across_concurrent_chats_forks_compaction_and_edits() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let a = App::new(
+        temp.path().join("db").to_str().unwrap(),
+        provider(temp.path()),
+        google(""),
+    )
+    .await?;
+    let mut jobs = vec![];
+    for who in ["blair", "chris"] {
+        sqlx::query("INSERT INTO accounts(id,email,google_sub) VALUES(?,?,?)")
+            .bind(who)
+            .bind(format!("{who}@example.org"))
+            .bind(who)
+            .execute(&a.pool)
+            .await?;
+        let c = store::change(&a.pool, &a.queue, who, "new", action("send", "", who)).await?;
+        store::change(
+            &a.pool,
+            &a.queue,
+            who,
+            &c.id,
+            action("send", "", "Inspect isolated context"),
+        )
+        .await?;
+        jobs.push(c.id);
+    }
+    let mut work = a.queue.start()?;
+    let (first, second) = tokio::try_join!(
+        settled(&a, "blair", &jobs[0]),
+        settled(&a, "chris", &jobs[1])
+    )?;
+    assert_eq!(first.messages.len(), 4, "{}", first.error);
+    assert_eq!(second.messages.len(), 4, "{}", second.error);
+    assert!(first.messages[3].text.contains("blair") && !first.messages[3].text.contains("chris"));
+    assert!(
+        second.messages[3].text.contains("chris") && !second.messages[3].text.contains("blair")
+    );
+    assert!(first.thread.is_empty() && second.thread.is_empty());
+    store::change(
+        &a.pool,
+        &a.queue,
+        "blair",
+        &first.id,
+        action("compact", "", ""),
+    )
+    .await?;
+    let compact = settled(&a, "blair", &first.id).await?;
+    assert!(compact.compacted && compact.recap.as_ref().unwrap().through == 4);
+    assert!(compact.for_browser().recap.is_none());
+    let fork = store::change(
+        &a.pool,
+        &a.queue,
+        "blair",
+        &first.id,
+        action("fork", &first.messages[1].id, ""),
+    )
+    .await?;
+    assert!(fork.recap.is_none() && !fork.compacted && fork.thread.is_empty());
+    let edited = store::change(
+        &a.pool,
+        &a.queue,
+        "blair",
+        &first.id,
+        action("edit", &first.messages[1].id, "Updated answer"),
+    )
+    .await?;
+    assert!(edited.recap.is_none() && !edited.compacted);
+    store::change(
+        &a.pool,
+        &a.queue,
+        "blair",
+        &first.id,
+        action("send", "", "Inspect isolated context"),
+    )
+    .await?;
+    let c = settled(&a, "blair", &first.id).await?;
+    assert!(c.messages.last().unwrap().text.contains("Updated answer"));
+    work.stop().await?;
     Ok(())
 }

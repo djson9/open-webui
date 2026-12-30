@@ -20,14 +20,9 @@ use tokio::time::{sleep, timeout};
 pub fn router(app: App) -> Router {
     let admin = Router::new()
         .route("/members", get(accounts::list).post(accounts::manage))
-        .route_layer(middleware::from_fn(auth::role::<true>));
-    let guests = Router::new()
-        .route("/codex/connect", post(accounts::connect))
-        .route("/codex/disconnect", post(accounts::disconnect))
-        .route_layer(middleware::from_fn(auth::role::<false>));
+        .route_layer(middleware::from_fn(auth::admin));
     let protected = Router::new()
         .merge(admin)
-        .merge(guests)
         .route("/me", get(accounts::me))
         .route("/logout", post(auth::logout))
         .route("/models", get(models))
@@ -132,12 +127,12 @@ impl IntoResponse for Error {
 }
 pub(crate) type Api<T> = Result<T, Error>;
 async fn models(State(a): State<App>, Extension(s): Extension<Session>) -> Api<Json<Vec<String>>> {
+    let result = timeout(Duration::from_secs(20), async {
+        a.provider.for_account(&s.id)?.models().await
+    })
+    .await?;
     Ok(Json(
-        timeout(
-            Duration::from_secs(20),
-            a.profiles.get(&s.id, s.profile.as_deref())?.models(),
-        )
-        .await??,
+        result.map_err(|e| crate::codex::public_error(&s.id, e))?,
     ))
 }
 async fn list(State(a): State<App>, Extension(s): Extension<Session>) -> Api<Json<Vec<Value>>> {
@@ -149,7 +144,9 @@ async fn read(
     Path(key): Path<String>,
 ) -> Api<Json<Chat>> {
     let mut conn = a.pool.acquire().await?;
-    Ok(Json(store::read(&mut conn, &s.id, &key).await?))
+    Ok(Json(
+        store::read(&mut conn, &s.id, &key).await?.for_browser(),
+    ))
 }
 async fn change(
     State(a): State<App>,
@@ -158,7 +155,9 @@ async fn change(
     Json(action): Json<Action>,
 ) -> Api<Json<Chat>> {
     Ok(Json(
-        store::change(&a.pool, &a.queue, &s.id, &key, action).await?,
+        store::change(&a.pool, &a.queue, &s.id, &key, action)
+            .await?
+            .for_browser(),
     ))
 }
 // Each subscriber receives complete snapshots on revision changes. Dropping the

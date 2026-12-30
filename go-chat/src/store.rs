@@ -21,6 +21,11 @@ pub struct Message {
     pub failed: bool,
 }
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct Recap {
+    pub through: usize,
+    pub text: String,
+}
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct Chat {
     pub id: String,
     pub title: String,
@@ -35,6 +40,8 @@ pub struct Chat {
     pub claimed: bool,
     pub revision: i64,
     pub compacted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<Recap>,
 }
 #[derive(Deserialize, Default, Validate)]
 #[serde(default, deny_unknown_fields)]
@@ -99,7 +106,23 @@ fn title(s: &str) -> String {
         .take(64)
         .collect()
 }
+// The owner is provisioned at setup. Invitees become eligible only after
+// Google has verified the email and bound a stable subject to the invitation.
+pub async fn authorized(conn: &mut SqliteConnection, owner: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM accounts
+        WHERE id=? AND allowed=1 AND (id='owner' OR google_sub IS NOT NULL))",
+    )
+    .bind(owner)
+    .fetch_one(conn)
+    .await?)
+}
 impl Chat {
+    pub fn for_browser(mut self) -> Self {
+        self.thread.clear();
+        self.recap = None;
+        self
+    }
     fn start(&mut self, m: Message) {
         let model = m.model.clone();
         self.messages.push(m);
@@ -118,14 +141,19 @@ impl Chat {
         let next = self.pending.remove(0);
         self.start(next);
     }
-    fn invalidate(&mut self) {
+    fn invalidate_from(&mut self, changed: usize) {
         self.thread.clear();
-        self.compacted = false;
+        // A recap covers only an unchanged prefix. Later failed turns and
+        // edits leave it usable. Earlier edits require replay from the start.
+        if self.recap.as_ref().is_some_and(|r| r.through > changed) {
+            self.recap = None;
+        }
+        self.compacted = self.recap.is_some();
     }
     pub fn finish(&mut self, problem: String) {
         if !problem.is_empty() && self.kind == "reply" {
             self.messages.last_mut().unwrap().failed = true;
-            self.invalidate();
+            self.invalidate_from(self.messages.len() - 1);
         }
         self.error = problem;
         self.kind.clear();
@@ -212,7 +240,11 @@ impl Chat {
             "retry" | "edit" => {
                 ensure!(idle, "Wait for the current turn");
                 let mut i = i.context("Message missing")?;
-                self.invalidate();
+                self.invalidate_from(if a.op == "retry" {
+                    i.saturating_sub(1)
+                } else {
+                    i
+                });
                 self.error.clear();
                 if a.op == "retry" {
                     ensure!(
@@ -274,11 +306,9 @@ pub async fn change(
     let mut tx = begin_sqlite_write(pool).await?;
     // Recheck inside the write transaction in case access changed since
     // the request was authenticated.
-    let connected: bool =
-        sqlx::query_scalar("SELECT profile IS NOT NULL FROM accounts WHERE id=? AND allowed=1")
-            .bind(owner)
-            .fetch_one(&mut *tx)
-            .await?;
+    if !authorized(&mut tx, owner).await? {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
     let mut c = if key == "new" {
         ensure!(a.op == "send", "No active conversation");
         Chat::default()
@@ -310,10 +340,6 @@ pub async fn change(
         c = Chat::default()
     } else {
         c.apply(a, files)?;
-        ensure!(
-            c.run.is_empty() || c.run == before || connected,
-            "Connect your Codex account first."
-        );
         c.save(&mut tx, client, owner, &before).await?;
     }
     tx.commit().await?;

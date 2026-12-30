@@ -184,7 +184,6 @@ pub async fn sign_in(
 pub struct Session {
     pub id: String,
     pub email: String,
-    pub profile: Option<String>,
     pub hash: String,
 }
 impl Session {
@@ -196,19 +195,14 @@ impl Session {
     }
 }
 async fn lookup(pool: &SqlitePool, hash: String) -> Result<Option<Session>, sqlx::Error> {
-    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT a.id,a.email,a.profile FROM sessions s JOIN accounts a ON a.id=s.owner
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT a.id,a.email FROM sessions s JOIN accounts a ON a.id=s.owner
          WHERE s.digest=? AND s.expires>unixepoch() AND a.allowed=1 AND a.google_sub IS NOT NULL",
     )
     .bind(&hash)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(id, email, profile)| Session {
-        id,
-        email,
-        profile,
-        hash,
-    }))
+    Ok(row.map(|(id, email)| Session { id, email, hash }))
 }
 
 pub async fn guard(
@@ -261,12 +255,12 @@ pub async fn logout(
         StatusCode::NO_CONTENT,
     ))
 }
-pub async fn role<const ADMIN: bool>(
+pub async fn admin(
     Extension(user): Extension<Session>,
     req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if user.admin() != ADMIN {
+    if !user.admin() {
         return Err(DENIED);
     }
     Ok(next.run(req).await)

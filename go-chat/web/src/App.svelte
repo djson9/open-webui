@@ -2,8 +2,6 @@
   import { onMount, tick } from 'svelte';
   import {
     Users,
-    Link,
-    Unplug,
     PanelLeft,
     SquarePen,
     Search,
@@ -110,24 +108,19 @@
     account = null;
     location.replace('/');
   }
-  async function request(path, data, signal) {
+  async function api(path, data) {
     const headers = account ? { 'X-Chat-Account': account.id } : {};
     if (data) headers['content-type'] = 'application/json';
     const r = await fetch('/api/' + path, {
       method: data ? 'POST' : 'GET',
       headers,
-      body: data ? JSON.stringify(data) : undefined,
-      signal
+      body: data ? JSON.stringify(data) : undefined
     });
     if (r.status === 401) {
       if (account) leave();
       throw Error('Sign in to continue.');
     }
     if (!r.ok) throw Error((await r.text()).slice(0, 350) || 'This request is unavailable.');
-    return r;
-  }
-  async function api(path, data) {
-    const r = await request(path, data);
     return r.status === 204 ? null : r.json();
   }
   async function refresh() {
@@ -148,8 +141,7 @@
       return;
     }
     try {
-      const current = await api('me');
-      if (current.linked !== account?.linked) location.reload();
+      await api('me');
     } catch {
       // A 401 already clears the page. Keep work intact during a network outage.
     }
@@ -158,13 +150,12 @@
     try {
       account = await api('me');
       model = localStorage.getItem('model:' + account.id) || '';
-      if (account.linked)
-        api('models')
-          .then((ms) => {
-            models = ms;
-            if (!ms.includes(model)) model = ms[0] || '';
-          })
-          .catch(fail);
+      api('models')
+        .then((ms) => {
+          models = ms;
+          if (!ms.includes(model)) model = ms[0] || '';
+        })
+        .catch(fail);
       await Promise.all([refresh(), navigate(location.pathname.split('/')[2] || '', false)]);
     } catch (e) {
       if (account) fail(e);
@@ -295,7 +286,7 @@
     }
   }
   function add(list) {
-    if (!account?.linked) return;
+    if (!account) return;
     const k = key();
     for (let file of Array.from(list)) {
       if (saving) return;
@@ -408,7 +399,7 @@
     document.title = chat?.title ? chat.title + ' · Chat' : 'Chat';
   });
   let valid = $derived(
-    account?.linked &&
+    !!account &&
       !!(input.trim() || files.length) &&
       files.every((f) => f.id) &&
       !saving &&
@@ -478,7 +469,7 @@
       </button>{/if}
   </div>
 {:else}
-  <Account bind:this={panel} {account} {api} {request} />
+  {#if account.admin}<Account bind:this={panel} {account} {api} />{/if}
   {#if sidebar}
     {#if small}<button
         class="backdrop"
@@ -538,7 +529,7 @@
                     {#if h.pinned}<PinOff />Unpin{:else}<Pin />Pin{/if}
                   </button>
                   <button onclick={() => rename(h)}><Pencil />Rename</button>
-                  {#if account.linked && chat?.id === h.id}
+                  {#if chat?.id === h.id}
                     <button
                       disabled={!!chat.run}
                       onclick={() => {
@@ -583,8 +574,6 @@
       </button>
       {#if account.admin}
         <button class="nav" onclick={() => panel.open()}><Users />Manage access</button>
-      {:else if account.linked}
-        <button class="nav" onclick={() => panel.open()}><Unplug />Disconnect Codex</button>
       {/if}
       <div class="row account">
         <b>{account.email[0].toUpperCase()}</b><span title={account.email}>
@@ -634,17 +623,17 @@
       {#if !sidebar}<button aria-label="Open sidebar" onclick={() => (sidebar = true)}>
           <PanelLeft />
         </button>{/if}
-      {#if account.linked}<label class="model">
-          <select
-            aria-label="Model"
-            bind:value={model}
-            onchange={(e) => localStorage.setItem('model:' + account.id, e.target.value)}
-          >
-            {#if !models.length}<option value={model}>
-                {model || 'Codex'}
-              </option>{/if}{#each models as m}<option value={m}>{m}</option>{/each}
-          </select><ChevronDown size={15} />
-        </label>{/if}
+      <label class="model">
+        <select
+          aria-label="Model"
+          bind:value={model}
+          onchange={(e) => localStorage.setItem('model:' + account.id, e.target.value)}
+        >
+          {#if !models.length}<option value={model}>
+              {model || 'Codex'}
+            </option>{/if}{#each models as m}<option value={m}>{m}</option>{/each}
+        </select><ChevronDown size={15} />
+      </label>
       <button
         class="right"
         title="New chat"
@@ -706,7 +695,7 @@
                     <button
                       title="Edit"
                       aria-label={mine ? 'Edit prompt' : 'Edit response'}
-                      disabled={!!chat.run || (mine && !account.linked)}
+                      disabled={!!chat.run}
                       onclick={() => {
                         editing = m.id;
                         edit = m.text;
@@ -721,7 +710,7 @@
                     >
                       <GitFork />
                     </button>
-                    {#if account.linked && !mine && i === chat.messages.length - 1}<button
+                    {#if !mine && i === chat.messages.length - 1}<button
                         title="Regenerate"
                         aria-label="Regenerate"
                         disabled={!!chat.run}
@@ -739,19 +728,6 @@
           {#if chat.error}<div role="alert">{chat.error}</div>{/if}
         </section>
       </div>
-    {:else if !account.linked}
-      <div class="welcome connect">
-        <div class="mark"><Link size={25} /></div>
-        <h1>Connect your Codex subscription</h1>
-        <p>
-          Use your own ChatGPT plan for replies. This private server saves your Codex sign-in until
-          you disconnect.
-        </p>
-        <button class="primary" onclick={() => panel.open()}>
-          Connect Codex <ArrowRight size={17} />
-        </button>
-        <small>Signed in as {account.email}</small>
-      </div>
     {:else}
       <div class="welcome">
         <div class="mark"><Layers size={32} /></div>
@@ -765,108 +741,104 @@
       {#if err}<div class="error" role="alert">
           {err}<button class="right" aria-label="Dismiss" onclick={() => (err = '')}><X /></button>
         </div>{/if}
-      {#if !account.linked}
-        {#if chat}<button class="primary disconnected" onclick={() => panel.open()}>
-            Connect Codex to reply <ArrowRight />
-          </button>{/if}
-      {:else}
-        {#if chat?.pending.length}
-          <div class="queue">
-            {#each chat.pending as m}<div class="row">
-                <CornerDownRight /><span>{m.text || m.files[0]?.name}</span><button
-                  class="right"
-                  aria-label="Remove pending message"
-                  onclick={() => action('unqueue', { id: m.id })}
-                >
-                  <X />
-                </button>
-              </div>{/each}
-            {#if !chat.run}<button onclick={() => action('resume')}>Resume queue</button>{/if}
-          </div>
-        {/if}
-        <div class="composer" onpaste={paste}>
-          {#if files.length}<div class="files">
-              {#each files as f}
-                <div class="file">
-                  {#if f.preview}<img alt="" src={f.preview} />{:else}<FileText />{/if}
-                  <div>
-                    <span>{f.name}</span>
-                    {#if f.error}<small class="danger">{f.error}</small>{:else if f.id}<small>
-                        Ready
-                      </small>{:else}
-                      <small>
-                        {f.progress === null
-                          ? 'Uploading'
-                          : f.progress === 100
-                            ? 'Processing…'
-                            : f.progress + '%'}
-                      </small>
-                      <progress
-                        aria-label={'Uploading ' + f.name}
-                        max="100"
-                        value={f.progress ?? undefined}
-                      ></progress>{/if}
-                  </div>
-                  <button aria-label="Remove file" onclick={() => remove(f)}><X /></button>
-                </div>
-              {/each}
-            </div>{/if}
-          <Textarea
-            id="prompt"
-            ariaLabel="Message"
-            placeholder={chat?.run ? 'Queue a message…' : 'Message Codex…'}
-            bind:value={input}
-            onKeydown={keydown}
-            onInput={(e) => sessionStorage.setItem(draft(key()), e.target.value)}
-            className="prompt"
-            maxSize={200}
-            disabled={saving || switching}
-          />
-          <div class="row">
-            <input
-              hidden
-              multiple
-              type="file"
-              bind:this={picker}
-              onchange={() => {
-                add(picker.files);
-                picker.value = '';
-              }}
-            />
-            <button
-              class="circle"
-              title="Attach files"
-              aria-label="Attach files"
-              disabled={saving || switching}
-              onclick={() => picker.click()}
-            >
-              <Plus size={21} />
-            </button>
-            <div class="right row">
-              {#if chat?.run}<button
-                  class="circle"
-                  aria-label="Stop"
-                  onclick={() => action('stop', { id: chat.run })}
-                >
-                  <Square size={14} fill="currentColor" />
-                </button>{/if}
-              <button
-                aria-label={chat?.run ? 'Queue message' : 'Send'}
-                class="circle send"
-                disabled={!valid}
-                onclick={send}
+      {#if chat?.pending.length}
+        <div class="queue">
+          {#each chat.pending as m}<div class="row">
+              <CornerDownRight /><span>{m.text || m.files[0]?.name}</span><button
+                class="right"
+                aria-label="Remove pending message"
+                onclick={() => action('unqueue', { id: m.id })}
               >
-                <ArrowUp size={20} />
+                <X />
               </button>
-            </div>
-          </div>
-        </div>
-        <div class="caption">
-          {chat?.run
-            ? 'You can switch chats while this finishes.'
-            : 'Codex can make mistakes. Check important information.'}
+            </div>{/each}
+          {#if !chat.run}<button onclick={() => action('resume')}>Resume queue</button>{/if}
         </div>
       {/if}
+      <div class="composer" onpaste={paste}>
+        {#if files.length}<div class="files">
+            {#each files as f}
+              <div class="file">
+                {#if f.preview}<img alt="" src={f.preview} />{:else}<FileText />{/if}
+                <div>
+                  <span>{f.name}</span>
+                  {#if f.error}<small class="danger">{f.error}</small>{:else if f.id}<small>
+                      Ready
+                    </small>{:else}
+                    <small>
+                      {f.progress === null
+                        ? 'Uploading'
+                        : f.progress === 100
+                          ? 'Processing…'
+                          : f.progress + '%'}
+                    </small>
+                    <progress
+                      aria-label={'Uploading ' + f.name}
+                      max="100"
+                      value={f.progress ?? undefined}
+                    ></progress>{/if}
+                </div>
+                <button aria-label="Remove file" onclick={() => remove(f)}><X /></button>
+              </div>
+            {/each}
+          </div>{/if}
+        <Textarea
+          id="prompt"
+          ariaLabel="Message"
+          placeholder={chat?.run ? 'Queue a message…' : 'Message Codex…'}
+          bind:value={input}
+          onKeydown={keydown}
+          onInput={(e) => sessionStorage.setItem(draft(key()), e.target.value)}
+          className="prompt"
+          maxSize={200}
+          disabled={saving || switching}
+        />
+        <div class="row">
+          <input
+            hidden
+            multiple
+            type="file"
+            bind:this={picker}
+            onchange={() => {
+              add(picker.files);
+              picker.value = '';
+            }}
+          />
+          <button
+            class="circle"
+            title="Attach files"
+            aria-label="Attach files"
+            disabled={saving || switching}
+            onclick={() => picker.click()}
+          >
+            <Plus size={21} />
+          </button>
+          <div class="right row">
+            {#if chat?.run}<button
+                class="circle"
+                aria-label="Stop"
+                onclick={() => action('stop', { id: chat.run })}
+              >
+                <Square size={14} fill="currentColor" />
+              </button>{/if}
+            <button
+              aria-label={chat?.run ? 'Queue message' : 'Send'}
+              class="circle send"
+              disabled={!valid}
+              onclick={send}
+            >
+              <ArrowUp size={20} />
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="caption">
+        {chat?.run
+          ? 'You can switch chats while this finishes.'
+          : account.admin
+            ? 'Codex can make mistakes. Check important information.'
+            : 'Replies use the host’s Codex subscription.'}
+      </div>
     </footer>
   </main>
   {#if preview}<button class="preview" aria-label="Close preview" onclick={() => (preview = '')}>

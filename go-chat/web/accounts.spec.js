@@ -11,6 +11,7 @@ async function login(page, name) {
 }
 async function invite(admin, name) {
   await button(admin, 'Manage access').click();
+  await expect(admin.getByRole('dialog')).toContainText('use your Codex subscription');
   await admin.getByLabel('Google email address').fill(name + '@example.org');
   await button(admin, 'Add').click();
   await expect(admin.getByText(name + '@example.org', { exact: true })).toBeVisible();
@@ -23,7 +24,7 @@ const post = (ctx, id, path, data = {}) =>
   });
 const me = async (ctx) => (await ctx.request.get(origin + '/api/me')).json();
 
-test('an invitation grants only private chats with the invited person’s own Codex connection', async ({
+test('invited Google users can chat immediately with isolated history and no second login', async ({
   browser,
   page: admin
 }) => {
@@ -49,13 +50,18 @@ test('an invitation grants only private chats with the invited person’s own Co
     await invite(admin, 'blair');
     const host = await me(admin.context());
     expect(host.admin).toBe(true);
-    expect((await post(admin.context(), host.id, 'codex/disconnect')).status()).toBe(403);
-    expect((await post(admin.context(), host.id, 'codex/connect')).status()).toBe(403);
+    expect((await post(admin.context(), host.id, 'codex/disconnect')).status()).toBe(404);
+    expect((await post(admin.context(), host.id, 'codex/connect')).status()).toBe(404);
     await guest.getByText('Continue with Google').click();
-    await expect(button(guest, 'Connect Codex')).toBeVisible();
+    await expect(guest.locator('#prompt')).toBeEditable();
+    await expect(guest.locator('body')).not.toContainText('Connect Codex');
+    await expect(guest.locator('footer')).toContainText('host’s Codex subscription');
     const who = await me(ctx);
     expect(who.email).toBe('blair@example.org');
-    expect(who.linked).toBe(false);
+    expect(Object.keys(who).sort()).toEqual(['admin', 'email', 'id']);
+    expect((await post(ctx, who.id, 'codex/connect')).status()).toBe(404);
+    expect((await post(ctx, who.id, 'codex/disconnect')).status()).toBe(404);
+    await expect(guest.getByLabel('Model', { exact: true })).toHaveValue('gpt-5.4');
     expect(who.admin).toBe(false);
     await expect(button(guest, 'Manage access')).toHaveCount(0);
     expect(await (await ctx.request.get('/api/chats')).json()).toEqual([]);
@@ -72,9 +78,6 @@ test('an invitation grants only private chats with the invited person’s own Co
         })
       ).status()
     ).toBe(404);
-    expect(
-      (await post(ctx, who.id, 'chat/new', { op: 'send', text: 'No subscription' })).status()
-    ).toBe(400);
     expect((await post(ctx, host.id, 'chat/new', { op: 'send', text: 'Spoofed' })).status()).toBe(
       401
     );
@@ -82,20 +85,41 @@ test('an invitation grants only private chats with the invited person’s own Co
     expect(
       (await post(ctx, who.id, 'members', { email: 'chris@example.org', allow: true })).status()
     ).toBe(403);
-    await button(guest, 'Connect Codex').click();
-    await expect(guest.getByText('DEMO-ONLY')).toBeVisible();
-    await expect(guest.getByRole('link', { name: 'Open OpenAI' })).toHaveAttribute(
-      'href',
-      'https://auth.openai.com/codex/device'
-    );
-    expect((await post(ctx, who.id, 'codex/connect')).status()).toBe(400);
-    await expect(guest.locator('#prompt')).toBeEditable({ timeout: 10000 });
-    expect((await me(ctx)).linked).toBe(true);
+    await guest.locator('input[type=file]').setInputFiles({
+      name: 'invited.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Only for Blair')
+    });
+    await expect(guest.getByText('Ready', { exact: true })).toBeVisible();
+    await guest.locator('#prompt').fill('Use my notes');
+    await button(guest, 'Send').click();
+    await expect(guest.locator('pre')).toBeVisible();
+    const download = await guest.locator('a[download]').getAttribute('href');
+    expect((await admin.request.get(download)).status()).toBe(404);
+    await guest.reload();
+    await expect(guest.locator('pre')).toBeVisible();
+    await guest.locator('#prompt').fill('Inspect isolated context');
+    await button(guest, 'Send').click();
+    await expect(guest.locator('article').last()).toContainText('Only for Blair');
+    await expect(guest.locator('body')).not.toContainText('Only for Alex');
+    await button(guest, 'Actions for Use my notes').click();
+    await button(guest, 'Compact context').click();
+    await expect(guest.getByText('Context compacted')).toBeVisible();
+    await guest.reload();
+    await expect(guest.getByText('Context compacted')).toBeVisible();
+    await guest.locator('#prompt').fill('Inspect isolated context');
+    await button(guest, 'Send').click();
+    await expect(guest.locator('article').last()).toContainText('Short recap for the test.');
+    await expect(guest.locator('article').last()).not.toContainText('Only for Blair');
+    const saved = await (await ctx.request.get('/api/chat/' + guest.url().split('/').pop())).json();
+    expect(saved.thread).toBe('');
+    expect(saved).not.toHaveProperty('recap');
+    expect(JSON.stringify(saved)).not.toContain('fixture-owner');
+    await button(guest, 'New chat').click();
     await guest.locator('#prompt').fill('Plan a weekend for Blair');
     await button(guest, 'Send').click();
     await expect(button(guest, 'Stop')).toBeVisible();
     const guestChat = guest.url().split('/').pop();
-    expect((await post(ctx, who.id, 'codex/disconnect')).status()).toBe(400);
     expect((await admin.request.get('/api/chat/' + guestChat)).status()).toBe(404);
     await guest.locator('#prompt').fill('This should stay paused');
     await button(guest, 'Queue message').click();
@@ -112,21 +136,21 @@ test('an invitation grants only private chats with the invited person’s own Co
     await button(admin, 'Close dialog').click();
     await invite(admin, 'blair');
     await guest.getByText('Continue with Google').click();
-    await expect(button(guest, 'Connect Codex')).toBeVisible();
+    await expect(guest.locator('#prompt')).toBeEditable();
+    await expect(guest.locator('body')).not.toContainText('Connect Codex');
+    await expect(guest.locator('footer')).toContainText('host’s Codex subscription');
     const restored = await (await ctx.request.get('/api/chat/' + guestChat)).json();
     expect(restored.run).toBe('');
     expect(restored.error).toContain('Access removed');
     expect(restored.pending).toHaveLength(1);
     expect(restored.thread).toBe('');
-    expect((await me(admin.context())).linked).toBe(true);
+    expect((await me(admin.context())).admin).toBe(true);
   } finally {
     await ctx.close();
   }
 });
 
-test('mobile linking, logout, disconnect and shared browser account changes', async ({
-  page: p
-}) => {
+test('mobile invited chat, logout and shared browser account changes', async ({ page: p }) => {
   await login(p, 'alex');
   await invite(p, 'chris');
   await p.locator('#prompt').fill('Sensitive unsent draft');
@@ -138,8 +162,8 @@ test('mobile linking, logout, disconnect and shared browser account changes', as
   await stale.close();
   await p.setViewportSize({ width: 360, height: 740 });
   await login(p, 'chris');
-  await button(p, 'Connect Codex').click();
-  await expect(p.getByText('DEMO-ONLY')).toBeVisible();
+  await expect(p.locator('#prompt')).toBeEditable();
+  await expect(p.locator('body')).not.toContainText('Connect Codex');
   await expect.poll(() => p.evaluate(() => document.body.scrollWidth)).toBe(360);
   await expect(p.locator('#prompt')).toBeEditable({ timeout: 10000 });
   await expect(p.locator('#prompt')).toHaveValue('');
@@ -150,11 +174,11 @@ test('mobile linking, logout, disconnect and shared browser account changes', as
   await p.locator('#prompt').press('Enter');
   await expect(button(p, 'Regenerate')).toBeVisible();
   await button(p, 'Open sidebar').click();
-  await button(p, 'Disconnect Codex').click();
-  await button(p, 'Disconnect').click();
-  await expect(button(p, 'Connect Codex to reply')).toBeVisible();
-  await expect(p.locator('pre')).toBeVisible();
-  expect((await me(p.context())).linked).toBe(false);
+  await expect(button(p, 'Disconnect Codex')).toHaveCount(0);
+  await expect(button(p, 'Manage access')).toHaveCount(0);
+  await button(p, 'Sign out').click();
+  await expect(p.getByText('Continue with Google')).toBeVisible();
+  expect((await p.request.get('/api/me')).status()).toBe(401);
 });
 
 test('sign-in recovers from a network error and pending server setup without reloading', async ({

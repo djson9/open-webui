@@ -1,6 +1,6 @@
 use crate::{
+    codex::{self, Provider},
     files::Files,
-    profiles::Profiles,
     store::{self, Turn},
 };
 use anyhow::Result;
@@ -13,15 +13,15 @@ use tokio::{
     time::{Duration, interval},
 };
 
-pub fn queue(pool: SqlitePool, profiles: Profiles, files: Files) -> Result<Client> {
+pub fn queue(pool: SqlitePool, provider: Provider, files: Files) -> Result<Client> {
     let mut workers = Workers::new();
     let db = pool.clone();
     workers.add_fn(move |ctx: WorkContext, job: Job<Turn>| {
         let pool = db.clone();
-        let profiles = profiles.clone();
+        let provider = provider.clone();
         let files = files.clone();
         async move {
-            run(&ctx, &job.args, &pool, profiles, files).await?;
+            run(&ctx, &job.args, &pool, provider, files).await?;
             Ok::<_, anyhow::Error>(WorkOutcome::Complete)
         }
     })?;
@@ -36,7 +36,7 @@ async fn run(
     ctx: &WorkContext,
     a: &Turn,
     pool: &SqlitePool,
-    profiles: Profiles,
+    provider: Provider,
     files: Files,
 ) -> Result<()> {
     let client = ctx.client().unwrap();
@@ -63,28 +63,22 @@ async fn run(
         tx.commit().await?;
         return Ok(());
     }
-    // A queued job carries the account ID only. Resolve its active profile
-    // again when claiming it, inside the same write transaction.
-    let key: Option<String> = sqlx::query_scalar(
-        "SELECT profile FROM accounts WHERE id=? AND allowed=1 AND profile IS NOT NULL",
-    )
-    .bind(&a.owner)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let p = match profiles.get(&a.owner, key.as_deref()) {
-        Ok(p) => p,
-        Err(_) => {
-            c.finish("Connect your Codex account and retry.".into());
-            c.save(&mut tx, client, &a.owner, &a.run).await?;
-            tx.commit().await?;
-            return Ok(());
-        }
-    };
+    // Recheck the signed-in invitation when claiming even after a restart.
+    // An in-flight revoke clears the run id, which also stops the subprocess.
+    if !store::authorized(&mut tx, &a.owner).await? {
+        c.finish("Access removed.".into());
+        c.save(&mut tx, client, &a.owner, &a.run).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     c.claimed = true;
     c.save(&mut tx, client, &a.owner, &a.run).await?;
     tx.commit().await?;
     let (send, recv) = watch::channel(String::new());
-    let turn = p.turn(&files, &a.owner, &c, send);
+    let turn = async {
+        let p = provider.for_account(&a.owner)?;
+        p.turn(&files, &a.owner, &c, send).await
+    };
     tokio::pin!(turn);
     let mut tick = interval(Duration::from_millis(180));
     let mut saved = String::new();
@@ -118,12 +112,18 @@ async fn run(
         saved = text;
         let done = result.is_some();
         match result {
-            Some(Ok(id)) => {
-                live.thread = id;
+            Some(Ok(completion)) => {
+                completion.apply(&mut live);
                 live.compacted |= live.kind == "compact";
                 live.finish(String::new());
             }
-            Some(Err(e)) => live.finish(e.to_string().chars().take(500).collect()),
+            Some(Err(e)) => live.finish(
+                codex::public_error(&a.owner, e)
+                    .to_string()
+                    .chars()
+                    .take(500)
+                    .collect(),
+            ),
             None => (),
         }
         live.save(&mut tx, client, &a.owner, &a.run).await?;

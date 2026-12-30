@@ -11,6 +11,8 @@ CREATE INDEX IF NOT EXISTS history ON chats(owner,updated DESC);
 CREATE TABLE IF NOT EXISTS accounts(
  id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, google_sub TEXT UNIQUE,
  allowed INTEGER NOT NULL DEFAULT 1 CHECK(allowed IN (0,1)),
+ -- Retained for compatibility with databases created before single sign-in.
+ -- Never used to select Codex credentials.
  profile TEXT UNIQUE,
  CHECK ((id = 'owner') = (profile IS 'owner')),
  CHECK (id != 'owner' OR allowed = 1)
