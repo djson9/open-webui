@@ -19,6 +19,7 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 | E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
 | F24 | **Codex subscription** | Let the owner send and stream replies using the Codex access included in their ChatGPT plan. No OpenAI API key is required. |
 | G10 | **Manual context compaction** | Choose **Compact context** in the current chat to free up context space before reaching the model limit. Keep the full saved conversation and attachments accessible. |
+| I5 | **Model Context Protocol (MCP)** | Let the operator add an MCP server through backend code or configuration. Codex can call its enabled tools in chat without changes to the frontend. |
 
 ### C28 · Leaving and returning to a chat
 
@@ -39,6 +40,12 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 - Show progress while compaction runs. Prevent duplicate requests and report success or failure in the same chat.
 - Use the compacted context for the next reply, including after reopening the chat. Keep the original messages, saved edits and attachments available in the chat history.
 - If compaction fails, keep the previous context available and allow a retry.
+
+### I5 · Adding MCP tools
+
+- Document how to register a server, enable a tool and verify it works. Restarting the service after a configuration change is fine for v1.
+- Verify that Codex can call a test tool and use its result in a reply. Disable the tool and verify it is unavailable in a new chat.
+- Keep credentials on the server. A missing or unavailable MCP server should leave ordinary chat usable.
 
 ## Wanted for v1
 
@@ -78,7 +85,8 @@ These recommendations are open for revision.
 | Context | Use the [Codex app server](https://developers.openai.com/codex/app-server/) method `thread/compact/start` for G10. Wait for the turn to finish before reporting success. Store the full conversation separately in PostgreSQL. |
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
 | Generation | Go runs each generation independently of the browser request. Store progress and final status in PostgreSQL. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
-| Codex integration | Have Go communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with shell commands, file edits and external tools disabled. |
+| Codex integration | Have Go communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with built-in shell commands and file edits disabled. |
+| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a dedicated server-side `config.toml`. Go can generate the server entries at startup. Enable only the servers and tools selected for Go Chat. |
 | Backend | Go HTTP handlers, PostgreSQL, sqlc, Goose, embedded static frontend, local file storage and cleanup of unused files. |
 
 ## Open decisions
@@ -94,5 +102,6 @@ These recommendations are open for revision.
 - Voice mode, dictation, read-aloud and audio or video generation.
 - Other sign-in providers, password accounts and an admin console.
 - Knowledge bases, document indexing, long-term AI memory and cloud drive integrations.
-- Autonomous agents, remote terminals, code execution, tools and scheduled automations.
+- Autonomous agents, remote terminals, code execution and scheduled automations.
+- An MCP settings screen or a general-purpose tool editor.
 - Multi-model comparisons, shared chats, channels, teams, notes and canvas.
