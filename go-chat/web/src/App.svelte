@@ -394,7 +394,7 @@
     document.documentElement.dataset.theme = theme;
   });
   $effect(() => {
-    document.title = chat?.title ? chat.title + ' · Go Chat' : 'Go Chat';
+    document.title = chat?.title ? chat.title + ' · Chat' : 'Chat';
   });
   let valid = $derived(
     account?.linked &&
@@ -432,7 +432,7 @@
 {:else if !account}
   <div class="login">
     <span class="brand"><Layers size={26} /></span>
-    <h1>Go Chat</h1>
+    <h1>Chat</h1>
     {#if configured}
       {#if loginResult === 'denied'}<p role="alert">
           This Google account doesn’t have access. Use an invited Gmail or Google Workspace address.
@@ -468,7 +468,7 @@
     {const ThemeIcon = $derived(icons[theme])}
     <aside>
       <div class="row head">
-        <b class="brand"><Layers size={19} /></b><strong>Go Chat</strong><button
+        <b class="brand"><Layers size={19} /></b><strong>Chat</strong><button
           class="right"
           aria-label="Close sidebar"
           onclick={() => (sidebar = false)}

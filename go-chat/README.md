@@ -1,4 +1,4 @@
-# Go Chat
+# Chat
 
 An invitation-only web chat using Rust, Axum, River, SQLite and the Codex app server. The Svelte client reuses Open WebUI's auto-sizing composer input. The standalone build has its own dependencies and embeds the compiled web assets in the Rust executable. Run the commands below from `go-chat/`.
 
@@ -18,7 +18,7 @@ Rebuild the web assets before compiling Rust whenever the client changes. Node i
 
 ## Sign-in and model access
 
-1. Configure one **Web application** client for the server in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Register `<CHAT_ORIGIN>/auth/callback` as the exact redirect URI. Choose an External audience when inviting people outside your organization. If Google requires test users, add the owner and invitees. See [Google’s client setup](https://developers.google.com/workspace/guides/create-credentials).
+1. Configure one **Web application** client for the server in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Register `<CHAT_ORIGIN>/auth/callback` as the exact redirect URI. Choose an External audience when inviting people outside your organization. The app asks for only `openid email`, which falls under [Google’s exception for basic sign-in](https://support.google.com/cloud/answer/15549945?hl=en). Invitations are managed in Chat. Revisit the test audience before adding other Google scopes. See [Google’s client setup](https://developers.google.com/workspace/guides/create-credentials).
 2. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` through the service environment. Keep both out of source control. The login page rechecks the server every 15 seconds while setup is pending. Individual users only choose their own Google account.
 3. Sign in as the service operator with `codex login` using ChatGPT and confirm with `codex login status`. Only `CHAT_OWNER` can use this connection. Set a dedicated `CODEX_HOME` to separate the app’s history and settings from your interactive CLI.
 4. Set the environment and start the binary. For local development, register the same loopback origin and callback with Google.

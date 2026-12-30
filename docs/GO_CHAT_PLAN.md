@@ -1,4 +1,4 @@
-# Go Chat implementation plan
+# Chat implementation plan
 
 See [the v1 scope](GO_CHAT_SCOPE.md). The standalone app lives under `go-chat/` on this branch. Keep its build independent of Python and the full upstream web application.
 

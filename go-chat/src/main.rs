@@ -84,7 +84,7 @@ async fn main() -> Result<()> {
         }
     });
     let mut term = signal::unix::signal(signal::unix::SignalKind::terminate())?;
-    println!("Go Chat on {addr}");
+    println!("Chat on {addr}");
     axum::serve(listener, api::router(app))
         .with_graceful_shutdown(async move {
             tokio::select! {_=term.recv()=>(),_=signal::ctrl_c()=>()}

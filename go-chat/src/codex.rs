@@ -197,7 +197,7 @@ impl Provider {
                     name.chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
                         && !disabled.contains(name),
-                    "Use a distinct server name for Go Chat"
+                    "Use a distinct server name for Chat"
                 );
                 ensure!(
                     v.get("enabled_tools")
@@ -224,7 +224,7 @@ impl Provider {
         };
         rpc.call(
             "initialize",
-            json!({"clientInfo":{"name":"go_chat","title":"Go Chat","version":"1.0"}}),
+            json!({"clientInfo":{"name":"go_chat","title":"Chat","version":"1.0"}}),
         )
         .await?;
         rpc.write(json!({"method":"initialized"})).await?;

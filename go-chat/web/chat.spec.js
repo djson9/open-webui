@@ -7,10 +7,13 @@ test('chat lifecycle', async ({ page: p }) => {
     throw e;
   });
   await p.goto('/');
+  await expect(p).toHaveTitle('Chat');
+  await expect(p.getByRole('heading', { name: 'Chat', exact: true })).toBeVisible();
   await p.getByText('Continue with Google').click();
   await input.fill('Plan a weekend trip');
   await btn('Send').click();
   await expect(btn('Stop')).toBeVisible();
+  await expect(p).toHaveTitle('Plan a weekend trip · Chat');
   await input.fill('Add code');
   await btn('Queue message').click();
   await expect(btn('Remove pending message')).toBeVisible();

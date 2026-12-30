@@ -1,4 +1,4 @@
-# Go Chat feature scope
+# Chat feature scope
 
 Build a focused web chat app using selected Open WebUI frontend components and a Rust backend using River and SQLite. The first release should cover sign-in, saved conversations, streaming replies and attachments.
 
@@ -12,7 +12,7 @@ Build the required features first. The build also includes forking (C14) and que
 
 | ID | Feature | Expected behavior |
 | --- | --- | --- |
-| A1–A3 | Google sign-in only for Go Chat | Use Google OAuth with OpenID Connect. Let each invited person choose their own Google account, stay signed in across reloads and sign out. Do not offer passwords, registration forms or other ways to sign in to the app. |
+| A1–A3 | Google sign-in only for Chat | Use Google OAuth with OpenID Connect. Let each invited person choose their own Google account, stay signed in across reloads and sign out. Do not offer passwords, registration forms or other ways to sign in to the app. |
 | A4 | Invitations | The owner can add a Google email address, copy the private link and revoke access. Only the owner and invited people can use the app. Revoking access ends sessions, stops running replies, pauses queues and disconnects the invited person’s Codex profile. |
 | B1–B3 | Saved conversations | Start a chat, send messages and reopen it from the sidebar. Keep each user's history private. |
 | B11 | Pin chats | Pin a chat above recent conversations. Unpin it to return it to the normal list. Remember the choice across sessions. |
@@ -35,7 +35,7 @@ Build the required features first. The build also includes forking (C14) and que
 
 ### F24 · Using a Codex subscription
 
-- Sign in to Go Chat with Google. Connect Codex separately using its [ChatGPT sign-in flow](https://developers.openai.com/codex/auth/). Only the linked Google account can use that connection. Keep the operator’s CLI login and configured MCP tools exclusive to the owner. An invited user can read their saved history before connecting a plan.
+- Sign in to Chat with Google. Connect Codex separately using its [ChatGPT sign-in flow](https://developers.openai.com/codex/auth/). Only the linked Google account can use that connection. Keep the operator’s CLI login and configured MCP tools exclusive to the owner. An invited user can read their saved history before connecting a plan.
 - With no API key configured, start a Codex conversation, receive a streamed reply and send a follow-up that uses the saved conversation, including any edits made under C10.
 - Keep replies running across navigation as described in C28. A browser reconnect must never submit a second Codex turn.
 - If sign-in expires or the plan reaches a usage limit, explain what happened. Never switch automatically to paid API usage.
@@ -91,7 +91,7 @@ The [standalone build](../go-chat/README.md) starts with one owner and an empty 
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
 | Generation | A River worker runs each generation independently of the browser request. Store progress and final status in SQLite. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
 | Codex integration | Have Rust communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with built-in shell commands and file edits disabled. |
-| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a server-side TOML file selected by `MCP_CONFIG` for the owner. Enable only the servers and tools selected for Go Chat. If a tool requires approval that the app cannot collect, decline the call and tell the user. |
+| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a server-side TOML file selected by `MCP_CONFIG` for the owner. Enable only the servers and tools selected for Chat. If a tool requires approval that the app cannot collect, decline the call and tell the user. |
 | Backend | Rust, Axum, SQLx, River, SQLite, embedded web assets and cleanup of unreferenced attachments. |
 
 ## Implementation choices
