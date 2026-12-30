@@ -4,6 +4,10 @@ Build a focused web chat app using selected Open WebUI frontend components and a
 
 This document tracks product decisions. Feature IDs stay stable as the scope changes. The behaviors below are acceptance criteria to work toward, not a list of implemented features.
 
+## Release priorities
+
+Build the required features first. Forking (C14) and queueing (C15) are the next two priorities if time permits. The proposed defaults describe the intended baseline. Defer all remaining optional features until after v1.
+
 ## Required for v1
 
 | ID | Feature | Expected behavior |
@@ -14,17 +18,17 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 | B12 | Archive chats | Hide an archived chat from the active sidebar. Let the user find it in an archive and restore it with its messages and attachments intact. |
 | C4 | Streaming replies | Display the answer as it arrives. |
 | C10 | **Edit assistant responses** | Edit a completed assistant message inline. Save the revised text or cancel the edit. Saved text persists after reload and is used as context for future replies. Saving an edit does not start a new generation. |
-| C28 | **Keep generating after navigation** | Once the server accepts a message, switching chats, leaving the page, refreshing or closing the tab must not cancel the reply. Save the result in the original conversation. |
+| C28, C29 | **Keep generating and reconnect** | Once the server accepts a message, switching chats, leaving the page, refreshing or closing the tab must not cancel the reply. Save the result in the original conversation. |
 | E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. Supported formats are still open. |
 | E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
 | F24 | **Codex subscription** | Let the owner send and stream replies using the Codex access included in their ChatGPT plan. No OpenAI API key is required. |
 | G10 | **Manual context compaction** | Choose **Compact context** in the current chat to free up context space before reaching the model limit. Keep the full saved conversation and attachments accessible. |
 | I5 | **Model Context Protocol (MCP)** | Let the operator add an MCP server through backend code or configuration. Codex can call its enabled tools in chat without changes to the frontend. |
 
-### C28 · Leaving and returning to a chat
+### C28, C29 · Leaving and returning to a chat
 
 - Start a long reply in chat A, switch to chat B and send a message there. Both replies can progress independently. Each stays in its own conversation.
-- Return to chat A while its reply is in progress. Show the text generated so far and keep displaying new text without resending the prompt.
+- Return to chat A or refresh its page while a reply is in progress. Show the text generated so far and keep displaying new text without resending the prompt.
 - Return after generation ends. Show the saved reply once, or show the failure if the request failed.
 - Selecting **Stop** explicitly cancels the active reply in that chat. Disconnecting the browser only stops live updates to that browser.
 
@@ -86,7 +90,7 @@ These recommendations are open for revision.
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
 | Generation | Go runs each generation independently of the browser request. Store progress and final status in PostgreSQL. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
 | Codex integration | Have Go communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with built-in shell commands and file edits disabled. |
-| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a dedicated server-side `config.toml`. Go can generate the server entries at startup. Enable only the servers and tools selected for Go Chat. |
+| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a dedicated server-side `config.toml`. Go can generate the server entries at startup. Enable only the servers and tools selected for Go Chat. If a tool requires approval that the app cannot collect, decline the call and tell the user. |
 | Backend | Go HTTP handlers, PostgreSQL, sqlc, Goose, embedded static frontend, local file storage and cleanup of unused files. |
 
 ## Open decisions
@@ -94,14 +98,19 @@ These recommendations are open for revision.
 - **Access** — Which Google accounts should be allowed to sign in?
 - **Editing history** — When editing an earlier turn, should later turns remain visible, be replaced or move into a separate chat?
 - **Queue lifetime** — After a refresh or tab close, should pending messages send automatically, wait for confirmation or be discarded?
-- **Attachments** — Which formats, size limits and model capabilities are required? Is server-side PDF extraction needed?
+- **Attachments** — Which upload limits and file formats should we support with the available Codex models?
 - **Additional providers** — Is a configurable OpenAI-compatible API endpoint also needed at launch?
 
-## Outside the initial scope
+## Deferred beyond v1
 
+- Full-text message search, folders, tags, temporary chats, and chat import or export. Title search stays in the baseline.
+- Branch navigation, saved response variants, suggested follow-ups and message ratings. Forking a chat remains a separate feature.
+- Context usage meters, advanced model controls, saved prompts and cross-chat memory. Manual compaction stays in v1.
+- Server-side PDF extraction, OCR, Office document previews and a reusable file library.
+- Usage dashboards, notifications and customizable shortcuts.
 - Voice mode, dictation, read-aloud and audio or video generation.
 - Other sign-in providers, password accounts and an admin console.
-- Knowledge bases, document indexing, long-term AI memory and cloud drive integrations.
+- Knowledge bases, document indexing and cloud drive integrations.
 - Autonomous agents, remote terminals, code execution and scheduled automations.
-- An MCP settings screen or a general-purpose tool editor.
+- MCP settings, interactive tool approvals and a general-purpose tool editor.
 - Multi-model comparisons, shared chats, channels, teams, notes and canvas.
