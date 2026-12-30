@@ -471,7 +471,22 @@ mod tests {
             .max_connections(1)
             .connect("sqlite::memory:")
             .await?;
-        let db = Files::open(pool, dir.path().join("files")).await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&pool)
+            .await?;
+        let db = Files::open(pool.clone(), dir.path().join("files")).await?;
+        crate::auth::setup(&pool, "alex@example.org").await?;
+        let attachment = crate::store::File {
+            id: crate::id(),
+            name: "garden.txt".into(),
+            mime: "text/plain".into(),
+        };
+        db.upload(
+            "owner",
+            &attachment,
+            axum::body::Bytes::from_static(b"The flower is a marigold."),
+        )
+        .await?;
         let msg = |role: &str, text: &str| Message {
             role: role.into(),
             text: text.into(),
@@ -482,20 +497,40 @@ mod tests {
             messages: vec![
                 msg("user", "Pick a fruit."),
                 msg("assistant", "kumquat"),
-                msg("user", "What fruit did you pick? Reply with just its name."),
+                Message {
+                    files: vec![attachment],
+                    ..msg(
+                        "user",
+                        "Give the fruit you picked and the flower in the attached file. Reply with just the two names.",
+                    )
+                },
                 msg("assistant", ""),
             ],
             ..Default::default()
         };
         let (tx, rx) = watch::channel(String::new());
-        c.thread = p.turn(&db, "test", &c, tx).await?;
-        ensure!(
-            rx.borrow().to_lowercase().contains("kumquat"),
-            "History was lost"
-        );
+        c.thread = p.turn(&db, "owner", &c, tx).await?;
+        let names = rx.borrow().to_lowercase();
+        ensure!(names.contains("kumquat"), "History was lost");
+        ensure!(names.contains("marigold"), "Attachment was lost");
+        c.messages.last_mut().unwrap().text = names;
         c.kind = "compact".into();
-        p.turn(&db, "test", &c, watch::channel(String::new()).0)
+        c.thread = p
+            .turn(&db, "owner", &c, watch::channel(String::new()).0)
             .await?;
+        c.kind = "reply".into();
+        c.messages.push(msg(
+            "user",
+            "Repeat the two names from your previous reply.",
+        ));
+        c.messages.push(msg("assistant", ""));
+        let (tx, rx) = watch::channel(String::new());
+        p.turn(&db, "owner", &c, tx).await?;
+        let repeated = rx.borrow().to_lowercase();
+        ensure!(
+            repeated.contains("kumquat") && repeated.contains("marigold"),
+            "Context was lost after compaction"
+        );
         Ok(())
     }
 }

@@ -771,7 +771,11 @@
                             ? 'Processing…'
                             : f.progress + '%'}
                       </small>
-                      <progress max="100" value={f.progress ?? undefined}></progress>{/if}
+                      <progress
+                        aria-label={'Uploading ' + f.name}
+                        max="100"
+                        value={f.progress ?? undefined}
+                      ></progress>{/if}
                   </div>
                   <button aria-label="Remove file" onclick={() => remove(f)}><X /></button>
                 </div>

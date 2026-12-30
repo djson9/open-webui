@@ -89,7 +89,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 The tests use disposable SQLite files, a signed local OpenID Connect fixture and a Python 3 stdio double. Put OpenSSL 3 or later on PATH for ephemeral test keys. The browser fixture listens only on loopback port 18769 in a test build. Set `CHROMIUM_PATH` for an existing Chromium executable. Test-only endpoints are absent from release builds.
 
-Opt-in checks use an authenticated Codex CLI. The subscription check sends a small real prompt and compacts a thread, which uses plan capacity. The MCP check calls the local sample tool and verifies removal. The guest CLI check expects a fresh signed-out profile. The device check requests a real code, then cancels without completing authorization. Google discovery reads public metadata and keys.
+Opt-in checks use an authenticated Codex CLI. The subscription check sends two small real prompts, checks a text attachment and compacts a thread between turns, which uses plan capacity. The MCP check calls the local sample tool and verifies removal. The guest CLI check expects a fresh signed-out profile. The device check requests a real code, then cancels without completing authorization. Google discovery reads public metadata and keys.
 
 ```sh
 cargo test --locked subscription -- --ignored
