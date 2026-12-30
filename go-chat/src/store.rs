@@ -62,6 +62,9 @@ pub async fn init(pool: &SqlitePool) -> Result<()> {
     cleanup(pool).await
 }
 pub async fn cleanup(pool: &SqlitePool) -> Result<()> {
+    sqlx::query("DELETE FROM login_attempts WHERE expires <= unixepoch()")
+        .execute(pool)
+        .await?;
     sqlx::query("DELETE FROM sessions WHERE expires <= unixepoch()")
         .execute(pool)
         .await?;
@@ -269,6 +272,13 @@ pub async fn change(
     a: Action,
 ) -> Result<Chat> {
     let mut tx = begin_sqlite_write(pool).await?;
+    // Recheck inside the write transaction in case access changed since
+    // the request was authenticated.
+    let connected: bool =
+        sqlx::query_scalar("SELECT profile IS NOT NULL FROM accounts WHERE id=? AND allowed=1")
+            .bind(owner)
+            .fetch_one(&mut *tx)
+            .await?;
     let mut c = if key == "new" {
         ensure!(a.op == "send", "No active conversation");
         Chat::default()
@@ -303,6 +313,10 @@ pub async fn change(
         c = Chat::default()
     } else {
         c.apply(a, files)?;
+        ensure!(
+            c.run.is_empty() || c.run == before || connected,
+            "Connect your Codex account first."
+        );
         c.save(&mut tx, client, owner, &before).await?;
     }
     tx.commit().await?;

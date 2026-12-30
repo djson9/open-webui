@@ -661,3 +661,145 @@ progress {
     padding: 11px;
   }
 }
+dialog {
+  width: min(452px, calc(100vw - 26px));
+  max-height: calc(100dvh - 32px);
+  padding: 23px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 16px 68px #12182130;
+  overflow-wrap: anywhere;
+}
+dialog::backdrop {
+  background: rgb(17 25 34 / 32%);
+  backdrop-filter: blur(2px);
+}
+dialog h2 {
+  font-size: 19px;
+  letter-spacing: -0.55px;
+  margin: 0;
+}
+.panel-head .mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  margin-right: 4px;
+}
+dialog p,
+.welcome p {
+  color: var(--muted);
+  line-height: 1.6;
+}
+dialog form {
+  margin: 18px 0 12px;
+}
+dialog input {
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+dialog input:focus {
+  border-color: var(--accent);
+}
+.member {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  min-height: 48px;
+}
+.member:last-child {
+  border-bottom: none;
+}
+.member-identity {
+  display: grid;
+  min-width: 0;
+}
+.member button,
+.share-box button {
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.member button:hover,
+.member button:focus-visible {
+  color: #df4f4d;
+}
+.badge {
+  color: var(--accent);
+  background: var(--tint);
+  padding: 3px 9px;
+  border-radius: 20px;
+  font-weight: 550;
+}
+.share-box,
+.code-box {
+  background: var(--side);
+  padding: 13px 14px;
+  margin: 12px 0 0;
+  border-radius: 14px;
+}
+.share-box p,
+.notice {
+  font-size: 13px;
+  margin: 0 0 7px;
+}
+.share-box .row {
+  font-size: 13px;
+  font-weight: 500;
+}
+.share-box button {
+  color: var(--accent);
+}
+.code-box {
+  margin: 20px 0 14px;
+}
+.code-box strong {
+  font:
+    600 20px ui-monospace,
+    monospace;
+  letter-spacing: 2px;
+}
+.waiting {
+  justify-content: center;
+  font-size: 13px;
+  margin-bottom: 0;
+}
+dialog [role='alert'] {
+  margin: 14px 0 0;
+}
+.login,
+.welcome {
+  text-align: center;
+  padding-inline: 20px;
+}
+.login p,
+.welcome p {
+  max-width: 390px;
+}
+.welcome.connect {
+  margin: auto;
+  padding-bottom: 8vh;
+}
+.connect small {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  margin-top: 15px;
+}
+.account b {
+  flex-shrink: 0;
+}
+.disconnected {
+  margin: 0 auto 12px;
+}
+@media (max-width: 480px) {
+  dialog {
+    padding: 16px;
+  }
+  dialog input {
+    font-size: 16px;
+  }
+  .member button {
+    padding: 7px 5px;
+  }
+}

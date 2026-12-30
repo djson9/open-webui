@@ -1,0 +1,160 @@
+import { test, expect } from '@playwright/test';
+
+const origin = 'http://127.0.0.1:18769';
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const identity = (ctx, name) =>
+  ctx.addCookies([{ url: origin, name: 'fixture_user', value: name }]);
+async function login(page, name) {
+  await identity(page.context(), name);
+  await page.goto('/');
+  await page.getByText('Continue with Google').click();
+}
+async function invite(admin, name) {
+  await button(admin, 'Manage access').click();
+  await admin.getByLabel('Google email address').fill(name + '@example.org');
+  await button(admin, 'Add').click();
+  await expect(admin.getByText(name + '@example.org', { exact: true })).toBeVisible();
+  await button(admin, 'Close dialog').click();
+}
+const post = (ctx, id, path, data = {}) =>
+  ctx.request.post(origin + '/api/' + path, {
+    headers: { 'X-Chat-Account': id, Origin: origin },
+    data
+  });
+const me = async (ctx) => (await ctx.request.get(origin + '/api/me')).json();
+
+test('an invitation grants only private chats with the invited person’s own Codex connection', async ({
+  browser,
+  page: admin
+}) => {
+  const ctx = await browser.newContext({ baseURL: origin });
+  const guest = await ctx.newPage();
+  try {
+    await login(guest, 'blair');
+    await expect(guest.getByRole('alert')).toContainText('doesn’t have access');
+    expect((await ctx.request.get(origin + '/api/me')).status()).toBe(401);
+    await login(admin, 'alex');
+    await admin
+      .locator('input[type=file]')
+      .setInputFiles({
+        name: 'private.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('Only for Alex')
+      });
+    await expect(admin.getByText('Ready', { exact: true })).toBeVisible();
+    await admin.locator('#prompt').fill('Private plans for Alex');
+    await button(admin, 'Send').click();
+    await expect(button(admin, 'Regenerate')).toBeVisible();
+    const chatId = admin.url().split('/').pop();
+    const filePath = await admin.locator('a[download]').getAttribute('href');
+    expect(await (await admin.request.get(filePath)).text()).toBe('Only for Alex');
+    await invite(admin, 'blair');
+    const host = await me(admin.context());
+    expect(host.admin).toBe(true);
+    expect((await post(admin.context(), host.id, 'codex/disconnect')).status()).toBe(403);
+    expect((await post(admin.context(), host.id, 'codex/connect')).status()).toBe(403);
+    await guest.getByText('Continue with Google').click();
+    await expect(button(guest, 'Connect Codex')).toBeVisible();
+    const who = await me(ctx);
+    expect(who.email).toBe('blair@example.org');
+    expect(who.linked).toBe(false);
+    expect(who.admin).toBe(false);
+    await expect(button(guest, 'Manage access')).toHaveCount(0);
+    expect(await (await ctx.request.get('/api/chats')).json()).toEqual([]);
+    for (const path of [filePath, '/api/chat/' + chatId, '/api/chat/' + chatId + '/events']) {
+      expect((await ctx.request.get(path)).status()).toBe(404);
+    }
+    expect((await post(ctx, who.id, 'chat/' + chatId, { op: 'delete' })).status()).toBe(404);
+    expect(
+      (
+        await post(ctx, who.id, 'chat/new', {
+          op: 'send',
+          text: 'Use private file',
+          files: [filePath.split('/').pop()]
+        })
+      ).status()
+    ).toBe(404);
+    expect(
+      (await post(ctx, who.id, 'chat/new', { op: 'send', text: 'No subscription' })).status()
+    ).toBe(400);
+    expect((await post(ctx, host.id, 'chat/new', { op: 'send', text: 'Spoofed' })).status()).toBe(
+      401
+    );
+    expect((await ctx.request.get('/api/members')).status()).toBe(403);
+    expect(
+      (await post(ctx, who.id, 'members', { email: 'chris@example.org', allow: true })).status()
+    ).toBe(403);
+    await button(guest, 'Connect Codex').click();
+    await expect(guest.getByText('DEMO-ONLY')).toBeVisible();
+    await expect(guest.getByRole('link', { name: 'Open OpenAI' })).toHaveAttribute(
+      'href',
+      'https://auth.openai.com/codex/device'
+    );
+    expect((await post(ctx, who.id, 'codex/connect')).status()).toBe(400);
+    await expect(guest.locator('#prompt')).toBeEditable({ timeout: 10000 });
+    expect((await me(ctx)).linked).toBe(true);
+    await guest.locator('#prompt').fill('Plan a weekend for Blair');
+    await button(guest, 'Send').click();
+    await expect(button(guest, 'Stop')).toBeVisible();
+    const guestChat = guest.url().split('/').pop();
+    expect((await post(ctx, who.id, 'codex/disconnect')).status()).toBe(400);
+    expect((await admin.request.get('/api/chat/' + guestChat)).status()).toBe(404);
+    await guest.locator('#prompt').fill('This should stay paused');
+    await button(guest, 'Queue message').click();
+    await expect(button(guest, 'Remove pending message')).toBeVisible();
+    await button(admin, 'Manage access').click();
+    await button(admin, 'Remove blair@example.org').click();
+    await button(admin, 'Revoke').click();
+    await expect(admin.getByText('blair@example.org')).toHaveCount(0);
+    expect((await ctx.request.get('/api/me')).status()).toBe(401);
+    await guest.reload();
+    await expect(guest.getByText('Continue with Google')).toBeVisible();
+    await guest.getByText('Continue with Google').click();
+    await expect(guest.getByRole('alert')).toContainText('doesn’t have access');
+    await button(admin, 'Close dialog').click();
+    await invite(admin, 'blair');
+    await guest.getByText('Continue with Google').click();
+    await expect(button(guest, 'Connect Codex')).toBeVisible();
+    const restored = await (await ctx.request.get('/api/chat/' + guestChat)).json();
+    expect(restored.run).toBe('');
+    expect(restored.error).toContain('Access removed');
+    expect(restored.pending).toHaveLength(1);
+    expect(restored.thread).toBe('');
+    expect((await me(admin.context())).linked).toBe(true);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('mobile linking, logout, disconnect and shared browser account changes', async ({
+  page: p
+}) => {
+  await login(p, 'alex');
+  await invite(p, 'chris');
+  await p.locator('#prompt').fill('Sensitive unsent draft');
+  const stale = await p.context().newPage();
+  await stale.goto('/');
+  await expect(stale.locator('#prompt')).toBeVisible();
+  await button(p, 'Sign out').click();
+  await expect(stale.getByText('Continue with Google')).toBeVisible();
+  await stale.close();
+  await p.setViewportSize({ width: 360, height: 740 });
+  await login(p, 'chris');
+  await button(p, 'Connect Codex').click();
+  await expect(p.getByText('DEMO-ONLY')).toBeVisible();
+  await expect.poll(() => p.evaluate(() => document.body.scrollWidth)).toBe(360);
+  await expect(p.locator('#prompt')).toBeEditable({ timeout: 10000 });
+  await expect(p.locator('#prompt')).toHaveValue('');
+  expect(await p.evaluate(() => Object.values(sessionStorage).join(''))).not.toContain(
+    'Sensitive unsent draft'
+  );
+  await p.locator('#prompt').fill('A small code sample');
+  await p.locator('#prompt').press('Enter');
+  await expect(button(p, 'Regenerate')).toBeVisible();
+  await button(p, 'Open sidebar').click();
+  await button(p, 'Disconnect Codex').click();
+  await button(p, 'Disconnect').click();
+  await expect(button(p, 'Connect Codex to reply')).toBeVisible();
+  await expect(p.locator('pre')).toBeVisible();
+  expect((await me(p.context())).linked).toBe(false);
+});

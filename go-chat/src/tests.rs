@@ -1,7 +1,6 @@
 use super::*;
-use axum::{Json, extract::Query, response::Redirect, routing::get};
+mod oidc;
 use serde_json::json;
-use std::collections::HashMap;
 
 fn provider(dir: &std::path::Path) -> codex::Provider {
     codex::Provider {
@@ -9,22 +8,11 @@ fn provider(dir: &std::path::Path) -> codex::Provider {
         cwd: dir.to_owned(),
         program: std::fs::canonicalize("web/mock-codex.py").unwrap(),
         mcp: None,
+        guest: false,
     }
 }
 fn google(origin: &str) -> auth::Google {
-    auth::Google {
-        owner: "alex@example.org".into(),
-        origin: origin.into(),
-        client_id: "test".into(),
-        secret: "test".into(),
-        authorize: format!("{origin}/oauth"),
-        token: format!("{origin}/token"),
-        info: format!("{origin}/info"),
-    }
-}
-async fn mock_login(Query(q): Query<HashMap<String, String>>) -> Redirect {
-    assert_eq!(q["code_challenge_method"], "S256");
-    Redirect::to(&format!("/auth/callback?code=test&state={}", q["state"]))
+    auth::Google::fixture(origin)
 }
 #[tokio::test]
 #[ignore = "local browser automation server"]
@@ -38,16 +26,7 @@ async fn browser_server() -> Result<()> {
     };
     let app = App::new(db.to_str().unwrap(), p, google("http://127.0.0.1:18769")).await?;
     let _run = app.queue.start()?;
-    let api = api::router(app)
-        .route("/oauth", get(mock_login))
-        .route(
-            "/token",
-            axum::routing::post(async || Json(json!({"access_token":"test"}))),
-        )
-        .route(
-            "/info",
-            get(async || Json(json!({"email":"alex@example.org","email_verified":true}))),
-        );
+    let api = oidc::router(app)?;
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:18769").await?, api).await?;
     Ok(())
 }
@@ -233,5 +212,181 @@ async fn failed_turn_preserves_queue() -> Result<()> {
     assert!(c.messages[1].failed);
     assert_eq!(c.pending[0].text, "second");
     work.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn verified_google_subject_cannot_be_reassigned() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("identity.sqlite");
+    let a = App::new(db.to_str().unwrap(), provider(temp.path()), google("")).await?;
+    let mut user = google::Identity {
+        sub: "subject_1".into(),
+        email: "Alex@EXAMPLE.ORG".into(),
+        email_verified: true,
+        hd: Some("example.org".into()),
+    };
+    for missing in [
+        google::Identity {
+            hd: None,
+            ..user.clone()
+        },
+        google::Identity {
+            sub: String::new(),
+            ..user.clone()
+        },
+        google::Identity {
+            email: String::new(),
+            ..user.clone()
+        },
+        google::Identity {
+            email_verified: false,
+            ..user.clone()
+        },
+    ] {
+        assert!(auth::sign_in(&a.pool, &missing, None).await?.is_none());
+    }
+    let first = auth::sign_in(&a.pool, &user, None).await?.unwrap();
+    let original = auth::digest(&first);
+    let second = auth::sign_in(&a.pool, &user, Some(original.clone()))
+        .await?
+        .unwrap();
+    assert_ne!(first, second);
+    let sessions: Vec<String> = sqlx::query_scalar("SELECT digest FROM sessions")
+        .fetch_all(&a.pool)
+        .await?;
+    assert_eq!(sessions, [auth::digest(&second)]);
+    user.sub = "replacement".into();
+    assert!(auth::sign_in(&a.pool, &user, None).await?.is_none());
+    user = google::Identity {
+        email: "test@gmail.com".into(),
+        email_verified: true,
+        sub: "subject_1".into(),
+        hd: None,
+    };
+    assert!(auth::sign_in(&a.pool, &user, None).await?.is_none());
+    sqlx::query("INSERT INTO accounts(id,email) VALUES('guest','test@gmail.com')")
+        .execute(&a.pool)
+        .await?;
+    assert!(auth::sign_in(&a.pool, &user, None).await?.is_none());
+    user.sub = "subject_2".into();
+    let first = auth::sign_in(&a.pool, &user, None).await?;
+    assert!(first.is_some());
+    sqlx::query("UPDATE accounts SET allowed=0 WHERE id='guest'")
+        .execute(&a.pool)
+        .await?;
+    assert!(auth::sign_in(&a.pool, &user, None).await?.is_none());
+    sqlx::query("UPDATE accounts SET allowed=1 WHERE id='guest'")
+        .execute(&a.pool)
+        .await?;
+    user.sub = "replacement".into();
+    assert!(auth::sign_in(&a.pool, &user, None).await?.is_none());
+    assert!(auth::setup(&a.pool, "another@gmail.com").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_first_login_pins_only_one_subject() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let db = temp.path().join("identity.sqlite");
+    let a = App::new(db.to_str().unwrap(), provider(temp.path()), google("")).await?;
+    let first = google::Identity {
+        email: "alex@example.org".into(),
+        email_verified: true,
+        sub: "first".into(),
+        hd: Some("example.org".into()),
+    };
+    let second = google::Identity {
+        sub: "second".into(),
+        ..first.clone()
+    };
+    let (p, q) = tokio::join!(
+        auth::sign_in(&a.pool, &first, None),
+        auth::sign_in(&a.pool, &second, None)
+    );
+    assert_ne!(p?.is_some(), q?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn isolated_profiles_cannot_inherit_owner_credentials_or_mcp() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut host = provider(temp.path());
+    host.mcp = Some(temp.path().join("private-config"));
+    let profiles = profiles::Profiles::new(host, temp.path().join("users"))?;
+    assert!(profiles.start(auth::OWNER).is_err());
+    for key in [
+        None,
+        Some("owner"),
+        Some("../owner"),
+        Some("abcdefghijklmnopqrstuvwx"),
+    ] {
+        assert!(profiles.get("guest", key).is_err());
+    }
+    let p = profiles.start("blair")?;
+    assert!(profiles.start("blair").is_err());
+    let q = profiles.start("chris")?;
+    let a = p.provider()?;
+    let b = q.provider()?;
+    assert_ne!(a.home, b.home);
+    assert!(a.guest && b.guest && a.mcp.is_none() && b.mcp.is_none());
+    assert!(a.models().await.is_err());
+    let key = p.key().to_owned();
+    std::fs::write(a.home.join("fixture-linked"), [])?;
+    assert!(!a.models().await?.is_empty());
+    assert!(b.models().await.is_err());
+    let path = b.home.clone();
+    drop(q);
+    assert!(!path.exists());
+    p.keep();
+    assert!(a.home.exists());
+    profiles.discard(&key).await?;
+    assert!(!a.home.exists());
+    assert!(profiles.discard("owner").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_api_route_requires_an_active_session() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let a = App::new(
+        dir.path().join("db").to_str().unwrap(),
+        provider(dir.path()),
+        google(&origin),
+    )
+    .await?;
+    let http = reqwest::Client::new();
+    let task = tokio::spawn(async move { axum::serve(listener, api::router(a)).await.unwrap() });
+    for path in [
+        "me",
+        "chats",
+        "models",
+        "members",
+        "files/file",
+        "chat/key",
+        "chat/key/events",
+    ] {
+        let r = http.get(format!("{origin}/api/{path}")).send().await?;
+        assert_eq!(r.status(), 401, "GET {path}");
+        assert_eq!(r.headers()["cache-control"], "no-store");
+    }
+    for path in [
+        "members",
+        "codex/connect",
+        "codex/disconnect",
+        "logout",
+        "chat/new",
+        "files",
+    ] {
+        let r = http
+            .post(format!("{origin}/api/{path}"))
+            .header("Origin", &origin)
+            .send()
+            .await?;
+        assert_eq!(r.status(), 401, "POST {path}");
+    }
+    task.abort();
     Ok(())
 }

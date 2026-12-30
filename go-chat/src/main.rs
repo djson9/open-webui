@@ -1,6 +1,9 @@
+mod accounts;
 mod api;
 mod auth;
 mod codex;
+mod google;
+mod profiles;
 mod store;
 mod worker;
 
@@ -20,7 +23,7 @@ fn id() -> String {
 struct App {
     pool: SqlitePool,
     queue: riverqueue::Client,
-    provider: codex::Provider,
+    profiles: profiles::Profiles,
     google: Arc<auth::Google>,
 }
 impl App {
@@ -35,10 +38,12 @@ impl App {
             .connect_with(opts)
             .await?;
         store::init(&pool).await?;
-        let queue = worker::queue(pool.clone(), provider.clone())?;
+        auth::setup(&pool, &google.owner).await?;
+        let profiles = profiles::Profiles::new(provider, format!("{path}.users").into())?;
+        let queue = worker::queue(pool.clone(), profiles.clone())?;
         Ok(Self {
             pool,
-            provider,
+            profiles,
             queue,
             google: Arc::new(google),
         })

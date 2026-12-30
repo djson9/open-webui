@@ -3,6 +3,7 @@ export default defineConfig({
   workers: 1,
   timeout: 45000,
   use: {
+    actionTimeout: 10000,
     baseURL: 'http://127.0.0.1:18769',
     launchOptions: { executablePath: process.env.CHROMIUM_PATH }
   },

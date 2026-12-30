@@ -9,6 +9,9 @@ anyhow = "1"
 toml = "0.8"
 async-stream = "0.3"
 axum = { version = "0.8", features = ["multipart"] }
+axum-extra = { version = "0.12", default-features = false, features = ["cookie"] }
+openidconnect = "4.1.1"
+time = "0.3"
 base64 = "0.22"
 riverqueue = { version = "0.6", default-features = false, features = ["sqlite"] }
 sqlx = {version="0.9",default-features=false,features=["runtime-tokio","sqlite"]}
@@ -19,6 +22,4 @@ sha2 = "0.10"
 tokio = { version="1", features=["full"] }
 uuid = {version="1",features=["v4"]}
 url = "2"
-
-[dev-dependencies]
 tempfile = "3"

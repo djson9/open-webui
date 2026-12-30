@@ -1,5 +1,5 @@
 use crate::{
-    codex::Provider,
+    profiles::Profiles,
     store::{self, Turn},
 };
 use anyhow::Result;
@@ -12,14 +12,14 @@ use tokio::{
     time::{Duration, interval},
 };
 
-pub fn queue(pool: SqlitePool, provider: Provider) -> Result<Client> {
+pub fn queue(pool: SqlitePool, profiles: Profiles) -> Result<Client> {
     let mut workers = Workers::new();
     let db = pool.clone();
     workers.add_fn(move |ctx: WorkContext, job: Job<Turn>| {
         let pool = db.clone();
-        let provider = provider.clone();
+        let profiles = profiles.clone();
         async move {
-            run(&ctx, &job.args, &pool, provider).await?;
+            run(&ctx, &job.args, &pool, profiles).await?;
             Ok::<_, anyhow::Error>(WorkOutcome::Complete)
         }
     })?;
@@ -30,7 +30,7 @@ pub fn queue(pool: SqlitePool, provider: Provider) -> Result<Client> {
         .build()?)
 }
 
-async fn run(ctx: &WorkContext, a: &Turn, pool: &SqlitePool, p: Provider) -> Result<()> {
+async fn run(ctx: &WorkContext, a: &Turn, pool: &SqlitePool, profiles: Profiles) -> Result<()> {
     let client = ctx.client().unwrap();
     let mut tx = begin_sqlite_write(pool).await?;
     let mut c = match store::read(&mut tx, &a.owner, &a.id).await {
@@ -55,6 +55,23 @@ async fn run(ctx: &WorkContext, a: &Turn, pool: &SqlitePool, p: Provider) -> Res
         tx.commit().await?;
         return Ok(());
     }
+    // A queued job carries the account ID only. Resolve its active profile
+    // again when claiming it, inside the same write transaction.
+    let key: Option<String> = sqlx::query_scalar(
+        "SELECT profile FROM accounts WHERE id=? AND allowed=1 AND profile IS NOT NULL",
+    )
+    .bind(&a.owner)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let p = match profiles.get(&a.owner, key.as_deref()) {
+        Ok(p) => p,
+        Err(_) => {
+            c.finish("Connect your Codex account and retry.".into());
+            c.save(&mut tx, client, &a.owner, &a.run).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+    };
     c.claimed = true;
     c.save(&mut tx, client, &a.owner, &a.run).await?;
     tx.commit().await?;

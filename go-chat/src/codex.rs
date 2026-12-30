@@ -17,6 +17,7 @@ pub struct Provider {
     pub cwd: PathBuf,
     pub program: PathBuf,
     pub mcp: Option<PathBuf>,
+    pub guest: bool,
 }
 struct Rpc {
     _child: Child,
@@ -74,17 +75,61 @@ impl Provider {
             cwd: cwd.canonicalize()?,
             program: "codex".into(),
             mcp: env::var_os("MCP_CONFIG").map(Into::into),
+            guest: false,
         })
     }
+    fn launcher(&self) -> Result<Command> {
+        #[cfg(target_os = "macos")]
+        if self.guest {
+            // Only the test binary has the in-tree Python stdio fixture.
+            #[cfg(test)]
+            if self.program.ends_with("mock-codex.py") {
+                return Ok(Command::new(&self.program));
+            }
+            let private = self.home.parent().context("Missing profile directory")?;
+            let program = if self.program.is_absolute() {
+                self.program.canonicalize()?
+            } else {
+                env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                    .filter(|dir| dir.is_absolute())
+                    .map(|dir| dir.join(&self.program))
+                    .find(|p| p.is_file())
+                    .context("Cannot find the Codex CLI")?
+                    .canonicalize()?
+            };
+            let data = private
+                .parent()
+                .and_then(|p| p.parent())
+                .context("Missing data directory")?;
+            let host = PathBuf::from(env::var_os("HOME").context("Missing service home")?)
+                .canonicalize()?;
+            let mut cmd = Command::new("/usr/bin/sandbox-exec");
+            for (key, path) in [
+                ("PROFILE", private),
+                ("CODEX", &program),
+                ("HOST", &host),
+                ("DATA", data),
+            ] {
+                cmd.arg("-D").arg(format!(
+                    "{key}={}",
+                    path.to_str().context("Use UTF-8 paths for Codex")?
+                ));
+            }
+            cmd.args(["-p", include_str!("guest.sb")]).arg(program);
+            return Ok(cmd);
+        }
+        Ok(Command::new(&self.program))
+    }
     fn command(&self) -> Result<Command> {
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = self.launcher()?;
         cmd.kill_on_drop(true)
             .current_dir(&self.cwd)
             .env_clear()
             .env("CODEX_HOME", &self.home)
             .envs(env::vars().filter(|(k, _)| {
-                matches!(k.as_str(), "HOME" | "PATH" | "LANG" | "TMPDIR")
-                    || k.starts_with("MCP_TOKEN_")
+                matches!(k.as_str(), "PATH" | "LANG")
+                    || (!self.guest
+                        && (matches!(k.as_str(), "HOME" | "TMPDIR") || k.starts_with("MCP_TOKEN_")))
             }))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -106,6 +151,29 @@ impl Provider {
                 "-c",
                 "web_search=\"disabled\"",
             ]);
+        for feature in [
+            "apps",
+            "hooks",
+            "view_image",
+            "browser_use",
+            "computer_use",
+            "image_generation",
+            "remote_plugin",
+            "shell_snapshot",
+        ] {
+            cmd.args(["--disable", feature]);
+        }
+        if self.guest {
+            let private = self.home.parent().context("Missing profile directory")?;
+            cmd.env("HOME", private)
+                .env("TMPDIR", private.join("tmp"))
+                .args(["-c", r#"cli_auth_credentials_store="file""#]);
+            ensure!(self.mcp.is_none(), "MCP is reserved for the owner");
+            #[cfg(target_os = "macos")]
+            if !cfg!(test) {
+                cmd.env("PATH", "/usr/bin:/bin");
+            }
+        }
         // Do not inherit private integrations from the operator's interactive CLI.
         let path = self.home.join("config.toml");
         let mut disabled = vec![];
@@ -143,7 +211,7 @@ impl Provider {
         }
         Ok(cmd)
     }
-    async fn open(&self) -> Result<Rpc> {
+    async fn initialize(&self) -> Result<Rpc> {
         let mut child = self.command()?.spawn().context("Unable to start Codex")?;
         let mut rpc = Rpc {
             stdin: child.stdin.take().unwrap(),
@@ -157,12 +225,49 @@ impl Provider {
         )
         .await?;
         rpc.write(json!({"method":"initialized"})).await?;
+        Ok(rpc)
+    }
+    async fn open(&self) -> Result<Rpc> {
+        let mut rpc = self.initialize().await?;
+        let a = rpc.call("account/read", json!({})).await?;
+        if a["account"]["type"] != "chatgpt" {
+            if self.guest {
+                bail!("Reconnect your Codex account to continue.")
+            }
+            bail!("Codex needs a ChatGPT login on the server. Run codex login.")
+        }
+        Ok(rpc)
+    }
+    pub async fn device_login(&self) -> Result<DeviceLogin> {
+        ensure!(
+            self.guest,
+            "Device sign-in is only available for invited users."
+        );
+        let mut rpc = self.initialize().await?;
         let a = rpc.call("account/read", json!({})).await?;
         ensure!(
-            a["account"]["type"] == "chatgpt",
-            "Codex needs a ChatGPT login on the server. Run codex login."
+            a["account"].is_null(),
+            "A new profile must start signed out."
         );
-        Ok(rpc)
+        let reply = rpc
+            .call("account/login/start", json!({"type":"chatgptDeviceCode"}))
+            .await?;
+        ensure!(
+            reply["type"] == "chatgptDeviceCode"
+                && reply["verificationUrl"] == "https://auth.openai.com/codex/device",
+            "Unexpected verification page"
+        );
+        Ok(DeviceLogin {
+            login: reply["loginId"]
+                .as_str()
+                .context("Missing login ID")?
+                .to_owned(),
+            code: reply["userCode"]
+                .as_str()
+                .context("Missing login code")?
+                .to_owned(),
+            rpc,
+        })
     }
     pub async fn models(&self) -> Result<Vec<String>> {
         let mut rpc = self.open().await?;
@@ -267,6 +372,32 @@ impl Provider {
         }
     }
 }
+pub struct DeviceLogin {
+    rpc: Rpc,
+    login: String,
+    pub code: String,
+}
+impl DeviceLogin {
+    pub async fn finish(mut self) -> Result<()> {
+        loop {
+            let event = self.rpc.event().await?;
+            if event["method"] == "account/login/completed"
+                && event["params"]["loginId"] == self.login
+            {
+                ensure!(
+                    event["params"]["success"] == true,
+                    "Device sign-in was unsuccessful."
+                );
+                let account = self.rpc.call("account/read", json!({})).await?;
+                ensure!(
+                    account["account"]["type"] == "chatgpt",
+                    "A ChatGPT login is required."
+                );
+                return Ok(());
+            }
+        }
+    }
+}
 async fn input(pool: &SqlitePool, owner: &str, m: &Message, history: bool) -> Result<Vec<V>> {
     let text = if !history {
         "text"
@@ -298,6 +429,33 @@ async fn input(pool: &SqlitePool, owner: &str, m: &Message, history: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn guest_sandbox_only_reads_own_profile() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let host = Provider {
+            home: root.clone(),
+            cwd: root.clone(),
+            program: "/bin/cat".into(),
+            mcp: None,
+            guest: false,
+        };
+        let profiles = crate::profiles::Profiles::new(host, root.join("accounts"))?;
+        let a = profiles.start("one")?;
+        let b = profiles.start("two")?;
+        let guest = a.provider()?;
+        let mine = guest.home.join("mine");
+        let other = b.provider()?.home.join("theirs");
+        let database = root.join("example.sqlite");
+        for path in [&mine, &other, &database] {
+            std::fs::write(path, b"fixture")?;
+            let out = guest.launcher()?.arg(path).output().await?;
+            assert_eq!(out.status.success(), path == &mine);
+            assert_eq!(!out.stdout.is_empty(), path == &mine);
+        }
+        Ok(())
+    }
     #[tokio::test]
     #[ignore = "uses the operator's Codex plan"]
     async fn subscription() -> Result<()> {

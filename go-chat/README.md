@@ -1,6 +1,6 @@
 # Go Chat
 
-A single-owner web chat using Rust, Axum, River, SQLite and the Codex app server. The Svelte client reuses Open WebUI's auto-sizing composer input. The standalone build has its own dependencies and embeds the compiled web assets in the Rust executable. Run the commands below from `go-chat/`.
+An invitation-only web chat using Rust, Axum, River, SQLite and the Codex app server. The Svelte client reuses Open WebUI's auto-sizing composer input. The standalone build has its own dependencies and embeds the compiled web assets in the Rust executable. Run the commands below from `go-chat/`.
 
 [Feature scope](../docs/GO_CHAT_SCOPE.md) · [Implementation plan](../docs/GO_CHAT_PLAN.md) · [Open WebUI license](../LICENSE)
 
@@ -18,14 +18,14 @@ Rebuild the web assets before compiling Rust whenever the client changes. Node i
 
 ## Sign-in and model access
 
-1. Create a **Web application** client in [Google Auth Platform](https://console.cloud.google.com/auth/clients) with `<CHAT_ORIGIN>/auth/callback` as the exact authorized redirect URI. Configure the branding and audience for the owner's account. For a testing audience, add the owner as a test user.
-2. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` through the service environment. Keep both out of source control. The login page indicates setup is pending when either is missing. The app checks the Google UserInfo response for the configured verified email and stores only a digest of the random session ID. Sessions last 30 days.
-3. As the service account, use `codex login` with ChatGPT and confirm with `codex login status`. Codex manages its own credentials. Use a dedicated `CODEX_HOME` if you want separate Codex history and settings. Never put a model API key or Codex session in the browser.
+1. Configure one **Web application** client for the server in [Google Auth Platform](https://console.cloud.google.com/auth/clients). Register `<CHAT_ORIGIN>/auth/callback` as the exact redirect URI. Choose an External audience when inviting people outside your organization. If Google requires test users, add the owner and invitees. See [Google’s client setup](https://developers.google.com/workspace/guides/create-credentials).
+2. Supply `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` through the service environment. Keep both out of source control. The login page indicates setup is pending when either is missing. Individual users only choose their own Google account.
+3. Sign in as the service operator with `codex login` using ChatGPT and confirm with `codex login status`. Only `CHAT_OWNER` can use this connection. Set a dedicated `CODEX_HOME` to separate the app’s history and settings from your interactive CLI.
 4. Set the environment and start the binary. For local development, register the same loopback origin and callback with Google.
 
 ```sh
 umask 077
-export CHAT_OWNER=you@example.org
+export CHAT_OWNER=you@gmail.com
 export CHAT_ORIGIN=http://127.0.0.1:8769
 export CHAT_ADDR=127.0.0.1:8769
 export CHAT_DB="$HOME/.go-chat/chat.sqlite"
@@ -36,9 +36,27 @@ mkdir -p "$CHAT_WORK"
 
 For deployment, set `CHAT_ORIGIN` to the external HTTPS origin and proxy to the loopback listener. Preserve the Origin header, disable buffering on event streams and avoid logging OAuth callback URLs. Check `/healthz` for database connectivity and `/auth/status` for client configuration. An unauthenticated request to `/api/chats` must return 401.
 
+### Invite and remove people
+
+- The first deployment admits only `CHAT_OWNER`. In **Manage access**, add a Gmail or Google Workspace address. Copy the chat link and share it with the recipient yourself. Adding an address sends no email and does not grant network access.
+- Each person signs in with their own Google account. On first use, the app binds the approved address to the stable Google subject. An address later assigned to another Google account cannot open the previous account’s history. Google must be [authoritative for the verified email](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token). Changing `CHAT_OWNER` for an existing database fails closed.
+- An invited person chooses **Connect Codex** and enters the displayed one-time code on [OpenAI’s device page](https://auth.openai.com/codex/device). The person needs their own eligible ChatGPT plan with [device sign-in available](https://developers.openai.com/codex/auth/). Only use a code started in your own session. Never send it to another person.
+- The connection persists across app sign-outs. **Disconnect Codex** removes the local Codex profile, including cached credentials. Chats and attachments remain available. The next linked profile rebuilds context from saved messages.
+- **Remove** followed by **Revoke** ends all sessions for that person, stops active replies, pauses pending messages and disconnects Codex. Reinviting that same Google identity restores their history and requires a new Codex connection.
+
+### Authentication and isolation
+
+The [openidconnect](https://docs.rs/openidconnect/4.1.1/openidconnect/) crate handles authorization code exchange with PKCE and verifies the signed Google ID token. Only `openid email` is requested. Each login uses a single-use state, a browser cookie, a nonce and a 10-minute expiry. The server checks the signature, issuer, audience, expiry, nonce, authorized party and verified address before creating a session. It discards Google tokens after sign-in.
+
+[Axum middleware](https://docs.rs/axum/latest/axum/middleware/) checks the session on the API router, with separate owner and guest routes. Writes also require the expected Origin and account ID. [Axum Extra](https://docs.rs/axum-extra/latest/axum_extra/extract/cookie/struct.CookieJar.html) manages the HttpOnly, SameSite=Lax cookies. HTTPS adds Secure and the `__Host-` prefix. SQLite stores only a digest of the random session ID. Sessions last 30 days. Keep drafts in per-tab browser storage and clear them on logout.
+
+Each guest connection has an isolated working directory, home, temporary directory and Codex credential store under `<CHAT_DB>.users/`. Never publish or commit this directory. The CLI stores guest credentials on the server. The operator must protect the host, database and backups. This deployment is for trusted users on a private network. Conversations are visible to the server operator at the filesystem level.
+
+On macOS guest processes also run under the bundled `guest.sb` profile using `/usr/bin/sandbox-exec`. Use the standalone native Codex executable on the service PATH. The profile limits writes to the guest directory, restricts network access and blocks reads from other profiles, operator data and home directories. Other platforms need their own host isolation for a comparable boundary.
+
 ## MCP
 
-The operator controls allowed tools. Set `MCP_CONFIG` to an absolute path outside the repository. Give the server a name distinct from the existing CLI configuration. Supply an explicit nonempty `enabled_tools` list. The app disables the MCP entries in the user's main Codex config and adds the selected entries on each new Codex process. Built-in shell tools and plugins are disabled. Use trusted tools only. Interactive approval requests are declined.
+Only the owner can use MCP. The operator controls allowed tools. Set `MCP_CONFIG` to an absolute path outside the repository. Give the server a name distinct from the existing CLI configuration. Supply an explicit nonempty `enabled_tools` list. The app disables the MCP entries in the user's main Codex config and adds the selected entries on each new Codex process. Built-in shell tools and plugins are disabled. Use trusted tools only. Interactive approval requests are declined.
 
 For example, the included test server exposes a harmless sample code. Use the absolute path to this checkout.
 
@@ -67,11 +85,14 @@ cargo clippy --locked --all-targets -- -D warnings
 (cd web && npx playwright install chromium && npm test)
 ```
 
-The tests use disposable SQLite files, a local OAuth fixture and a Python 3 stdio double. The browser fixture listens only on loopback port 18769 in a test build. Set `CHROMIUM_PATH` for an existing Chromium executable. Test-only endpoints are absent from release builds.
+The tests use disposable SQLite files, a signed local OpenID Connect fixture and a Python 3 stdio double. Put OpenSSL 3 or later on PATH for ephemeral test keys. The browser fixture listens only on loopback port 18769 in a test build. Set `CHROMIUM_PATH` for an existing Chromium executable. Test-only endpoints are absent from release builds.
 
-Opt-in checks use an authenticated Codex CLI. The subscription check sends a small real prompt and compacts a thread, which uses plan capacity. The MCP check calls the local sample tool and verifies removal.
+Opt-in checks use an authenticated Codex CLI. The subscription check sends a small real prompt and compacts a thread, which uses plan capacity. The MCP check calls the local sample tool and verifies removal. The guest CLI check expects a fresh signed-out profile. The device check requests a real code, then cancels without completing authorization. Google discovery reads public metadata and keys.
 
 ```sh
 cargo test --locked subscription -- --ignored
 cargo test --locked mcp_tool -- --ignored
+cargo test --locked isolated_cli -- --ignored
+cargo test --locked device_handshake -- --ignored
+cargo test --locked google_discovery -- --ignored
 ```

@@ -2,8 +2,8 @@
   import { marked } from 'marked';
   import DOMPurify from 'dompurify';
   import hljs from 'highlight.js/lib/common';
-  export let text;
-  let root;
+  let { text } = $props();
+  let root = $state();
   function render(source) {
     const fragment = DOMPurify.sanitize(marked.parse(source), {
       RETURN_DOM_FRAGMENT: true,
@@ -57,7 +57,9 @@
     }
     return fragment;
   }
-  $: if (root) root.replaceChildren(render(text));
+  $effect(() => {
+    if (root) root.replaceChildren(render(text));
+  });
 </script>
 
 <div class="markdown" bind:this={root}></div>

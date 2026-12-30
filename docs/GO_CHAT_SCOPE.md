@@ -2,17 +2,18 @@
 
 Build a focused web chat app using selected Open WebUI frontend components and a Rust backend using River and SQLite. The first release should cover sign-in, saved conversations, streaming replies and attachments.
 
-This document tracks product decisions. Feature IDs stay stable as the scope changes. The behaviors below are acceptance criteria to work toward, not a list of implemented features.
+This document tracks product decisions. Feature IDs stay stable as the scope changes. The behaviors below are the acceptance criteria for the standalone app.
 
 ## Release priorities
 
-Build the required features first. Forking (C14) and queueing (C15) are the next two priorities if time permits. The proposed defaults describe the intended baseline. Defer all remaining optional features until after v1.
+Build the required features first. The build also includes forking (C14) and queueing (C15). The proposed defaults describe the intended baseline. Defer all remaining optional features until after v1.
 
 ## Required for v1
 
 | ID | Feature | Expected behavior |
 | --- | --- | --- |
-| A1–A3 | Google sign-in only for Go Chat | Use Google OAuth with OpenID Connect. Stay signed in across reloads and support logout. Do not offer passwords, registration forms or other ways to sign in to the app. |
+| A1–A3 | Google sign-in only for Go Chat | Use Google OAuth with OpenID Connect. Let each invited person choose their own Google account, stay signed in across reloads and sign out. Do not offer passwords, registration forms or other ways to sign in to the app. |
+| A4 | Invitations | The owner can add a Google email address, copy the private link and revoke access. Only the owner and invited people can use the app. Revoking access ends sessions, stops running replies, pauses queues and disconnects the invited person’s Codex profile. |
 | B1–B3 | Saved conversations | Start a chat, send messages and reopen it from the sidebar. Keep each user's history private. |
 | B11 | Pin chats | Pin a chat above recent conversations. Unpin it to return it to the normal list. Remember the choice across sessions. |
 | B12 | Archive chats | Hide an archived chat from the active sidebar. Let the user find it in an archive and restore it with its messages and attachments intact. |
@@ -21,7 +22,7 @@ Build the required features first. Forking (C14) and queueing (C15) are the next
 | C28, C29 | **Keep generating and reconnect** | Once the server accepts a message, switching chats, leaving the page, refreshing or closing the tab must not cancel the reply. Save the result in the original conversation. |
 | E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. See the attachment limits below. |
 | E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
-| F24 | **Codex subscription** | Let the owner send and stream replies using the Codex access included in their ChatGPT plan. No OpenAI API key is required. |
+| F24 | **Codex subscription** | Each user sends and streams replies through the Codex access included in their own ChatGPT plan. No OpenAI API key is required. |
 | G10 | **Manual context compaction** | Choose **Compact context** in the current chat to free up context space before reaching the model limit. Keep the full saved conversation and attachments accessible. |
 | I5 | **Model Context Protocol (MCP)** | Let the operator add an MCP server through backend code or configuration. Codex can call its enabled tools in chat without changes to the frontend. |
 
@@ -34,7 +35,7 @@ Build the required features first. Forking (C14) and queueing (C15) are the next
 
 ### F24 · Using a Codex subscription
 
-- Sign in to Go Chat with Google. Connect Codex separately using its [ChatGPT sign-in flow](https://developers.openai.com/codex/auth/). Only the linked Google account can use that connection.
+- Sign in to Go Chat with Google. Connect Codex separately using its [ChatGPT sign-in flow](https://developers.openai.com/codex/auth/). Only the linked Google account can use that connection. Keep the operator’s CLI login and configured MCP tools exclusive to the owner. An invited user can read their saved history before connecting a plan.
 - With no API key configured, start a Codex conversation, receive a streamed reply and send a follow-up that uses the saved conversation, including any edits made under C10.
 - Keep replies running across navigation as described in C28. A browser reconnect must never submit a second Codex turn.
 - If sign-in expires or the plan reaches a usage limit, explain what happened. Never switch automatically to paid API usage.
@@ -75,13 +76,13 @@ Pending messages belong to their original chat when the user switches chats. C28
 
 ## Current defaults
 
-The [standalone build](../go-chat/README.md) targets one owner.
+The [standalone build](../go-chat/README.md) starts with one owner and an empty invitation list.
 
 | Area | Proposed scope |
 | --- | --- |
-| Account | Require a verified Google address matching the configured owner. Display an initial and the email username. |
+| Account | Accept the configured owner and approved Gmail or Google Workspace addresses. Bind the first verified login to the Google subject. Display an initial and the email username. |
 | History | Group by date, derive titles from the first prompt or filename, rename, delete, search titles and give each chat a stable URL. |
-| Composer | Multiline input, Enter to send, Shift+Enter for a newline, automatic resizing and local drafts. |
+| Composer | Multiline input, Enter to send, Shift+Enter for a newline, automatic resizing and per-account drafts held in tab storage until logout or the tab closes. |
 | Message actions | Copy, stop, retry, regenerate and edit/resend user messages. Auto-scroll while following a reply and offer a jump to the latest message. |
 | Rendering | Markdown, tables, links, highlighted code with a copy button and expandable images. |
 | Attachments | File picker, drag and drop, clipboard images, multiple files, previews, removal before sending and original downloads. Allow up to five PNG, JPEG or WebP images (8 MiB each) or UTF-8 text and source files (128 KiB each) per message. |
@@ -90,7 +91,7 @@ The [standalone build](../go-chat/README.md) targets one owner.
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
 | Generation | A River worker runs each generation independently of the browser request. Store progress and final status in SQLite. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
 | Codex integration | Have Rust communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with built-in shell commands and file edits disabled. |
-| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a server-side TOML file selected by `MCP_CONFIG`. Enable only the servers and tools selected for Go Chat. If a tool requires approval that the app cannot collect, decline the call and tell the user. |
+| MCP | Use [Codex MCP support](https://developers.openai.com/codex/mcp/) with a server-side TOML file selected by `MCP_CONFIG` for the owner. Enable only the servers and tools selected for Go Chat. If a tool requires approval that the app cannot collect, decline the call and tell the user. |
 | Backend | Rust, Axum, SQLx, River, SQLite, embedded web assets and cleanup of unreferenced attachments. |
 
 ## Implementation choices
@@ -107,7 +108,7 @@ The [standalone build](../go-chat/README.md) targets one owner.
 - Server-side PDF extraction, OCR, Office document previews and a reusable file library.
 - Usage dashboards, notifications and customizable shortcuts.
 - Voice mode, dictation, read-aloud and audio or video generation.
-- Other sign-in providers, password accounts and an admin console.
+- Other sign-in providers, password accounts and an admin console beyond the access list.
 - Knowledge bases, document indexing and cloud drive integrations.
 - Autonomous agents, remote terminals, code execution and scheduled automations.
 - MCP settings, interactive tool approvals and a general-purpose tool editor.

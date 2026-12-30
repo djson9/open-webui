@@ -1,184 +1,214 @@
-use crate::{App, id};
+pub use crate::google::Google;
+use crate::{App, google::Identity, id};
 use axum::{
+    Extension,
     extract::{Query, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
 };
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use riverqueue::database::begin_sqlite_write;
 use serde::Deserialize;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{env, time::Duration};
+use sqlx::SqlitePool;
 
-#[derive(Clone)]
-pub struct Google {
-    pub origin: String,
-    pub owner: String,
-    pub client_id: String,
-    pub secret: String,
-    pub authorize: String,
-    pub token: String,
-    pub info: String,
-}
+const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+const DENIED: StatusCode = StatusCode::FORBIDDEN;
+
 impl Google {
-    pub fn load() -> anyhow::Result<Self> {
-        let origin = env::var("CHAT_ORIGIN")?.trim_end_matches('/').to_owned();
-        let url = url::Url::parse(&origin)?;
-        anyhow::ensure!(
-            url.origin().ascii_serialization() == origin
-                && (url.scheme() == "https" || url.host_str() == Some("127.0.0.1")),
-            "Use a canonical HTTPS origin or local loopback"
-        );
-        let owner = env::var("CHAT_OWNER")?.trim().to_lowercase();
-        anyhow::ensure!(owner.contains('@'), "Set the owner's Google address");
-        Ok(Self {
-            origin,
-            owner,
-            client_id: env::var("GOOGLE_CLIENT_ID").unwrap_or_default(),
-            secret: env::var("GOOGLE_CLIENT_SECRET").unwrap_or_default(),
-            authorize: "https://accounts.google.com/o/oauth2/v2/auth".into(),
-            token: "https://oauth2.googleapis.com/token".into(),
-            info: "https://openidconnect.googleapis.com/v1/userinfo".into(),
-        })
-    }
-    fn cookie(&self, name: &str, value: &str, seconds: u64) -> String {
-        let secure = if self.origin.starts_with("https://") {
-            "; Secure"
+    fn cookie_name(&self, name: &str) -> String {
+        if self.origin.starts_with("https://") {
+            format!("__Host-{name}")
         } else {
-            ""
-        };
-        format!("{name}={value}; HttpOnly; Path=/; SameSite=Lax; Max-Age={seconds}{secure}")
+            name.into()
+        }
     }
-    pub fn configured(&self) -> bool {
-        !self.client_id.is_empty() && !self.secret.is_empty()
+    fn cookie(&self, name: &str, value: String, seconds: i64) -> Cookie<'static> {
+        Cookie::build((self.cookie_name(name), value))
+            .http_only(true)
+            .secure(self.origin.starts_with("https://"))
+            .same_site(SameSite::Lax)
+            .path("/")
+            .max_age(time::Duration::seconds(seconds))
+            .build()
     }
-    fn callback(&self) -> String {
-        format!("{}/auth/callback", self.origin)
-    }
-}
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .filter_map(|p| p.trim().split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v)
 }
 pub fn digest(value: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(value))
 }
-pub async fn login(State(app): State<App>) -> Response {
+pub async fn login(State(app): State<App>, jar: CookieJar) -> Result<Response, StatusCode> {
     let cfg = &app.google;
     if !cfg.configured() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Google sign-in awaits server configuration.",
-        )
-            .into_response();
+        return Ok((UNAVAILABLE, "Google sign-in awaits server configuration.").into_response());
     }
-    let state = id();
-    let verifier = format!("{}{}", id(), id());
-    let mut url = url::Url::parse(&cfg.authorize).unwrap();
-    url.query_pairs_mut().extend_pairs([
-        ("response_type", "code"),
-        ("client_id", &cfg.client_id),
-        ("scope", "openid email profile"),
-        ("redirect_uri", &cfg.callback()),
-        ("state", &state),
-        ("code_challenge", &digest(&verifier)),
-        ("code_challenge_method", "S256"),
-    ]);
-    (
-        [(
-            header::SET_COOKIE,
-            cfg.cookie("oauth", &format!("{state}.{verifier}"), 600),
-        )],
+    let (url, state, nonce, verifier) = cfg.authorize().await.map_err(|_| UNAVAILABLE)?;
+    let browser = id();
+    sqlx::query("INSERT INTO login_attempts VALUES (?,?,?,?,unixepoch()+600)")
+        .bind(digest(&state))
+        .bind(digest(&browser))
+        .bind(nonce)
+        .bind(verifier)
+        .execute(&app.pool)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    Ok((
+        jar.add(cfg.cookie("oauth", browser, 600)),
         Redirect::to(url.as_str()),
     )
-        .into_response()
+        .into_response())
 }
 #[derive(Deserialize)]
 pub struct Callback {
     state: String,
-    code: String,
+    code: Option<String>,
 }
 pub async fn callback(
     State(app): State<App>,
-    headers: HeaderMap,
+    jar: CookieJar,
     Query(params): Query<Callback>,
 ) -> Result<Response, StatusCode> {
     let cfg = &app.google;
-    let denied = StatusCode::FORBIDDEN;
-    let (state, verifier) = cookie(&headers, "oauth")
-        .and_then(|v| v.split_once('.'))
-        .ok_or(denied)?;
-    if !cfg.configured() || params.state != state || state.is_empty() {
-        return Err(denied);
+    if !cfg.configured() {
+        return Err(DENIED);
     }
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| denied)?;
-    let token: Value = http
-        .post(&cfg.token)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", &cfg.client_id),
-            ("client_secret", &cfg.secret),
-            ("code", &params.code),
-            ("redirect_uri", &cfg.callback()),
-            ("code_verifier", verifier),
-        ])
-        .send()
+    let cookie = jar.get(&cfg.cookie_name("oauth")).ok_or(DENIED)?;
+    // Consume state once and only from the browser that initiated this flow.
+    let (nonce,verifier):(String,String)=sqlx::query_as("DELETE FROM login_attempts WHERE state=? AND browser=? AND expires>unixepoch() RETURNING nonce,verifier")
+        .bind(digest(&params.state)).bind(digest(cookie.value()))
+        .fetch_optional(&app.pool).await.map_err(|_|UNAVAILABLE)?.ok_or(DENIED)?;
+    let jar = jar.add(cfg.cookie("oauth", String::new(), 0));
+    let Some(code) = params.code else {
+        return Ok((jar, Redirect::to("/?login=cancelled")).into_response());
+    };
+    // Never log responses or token verification errors. They can contain credentials.
+    let Ok(user) = cfg.verify(code, nonce, verifier).await else {
+        return Ok((jar, Redirect::to("/?login=failed")).into_response());
+    };
+    let previous = jar
+        .get(&cfg.cookie_name("session"))
+        .map(|c| digest(c.value()));
+    let Some(session) = sign_in(&app.pool, &user, previous)
         .await
-        .and_then(|v| v.error_for_status())
-        .map_err(|_| denied)?
-        .json()
-        .await
-        .map_err(|_| denied)?;
-    let user: Value = http
-        .get(&cfg.info)
-        .bearer_auth(token["access_token"].as_str().ok_or(denied)?)
-        .send()
-        .await
-        .and_then(|v| v.error_for_status())
-        .map_err(|_| denied)?
-        .json()
-        .await
-        .map_err(|_| denied)?;
-    if user["email_verified"] != true
-        || !user["email"]
-            .as_str()
-            .is_some_and(|v| v.eq_ignore_ascii_case(&cfg.owner))
-    {
-        return Err(denied);
-    }
-    let session = format!("{}{}", id(), id());
-    sqlx::query("INSERT INTO sessions VALUES(?,?,unixepoch()+2592000)")
-        .bind(digest(&session))
-        .bind(&cfg.owner)
-        .execute(&app.pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| UNAVAILABLE)?
+    else {
+        return Ok((jar, Redirect::to("/?login=denied")).into_response());
+    };
     Ok((
-        axum::response::AppendHeaders([
-            (header::SET_COOKIE, cfg.cookie("session", &session, 2592000)),
-            (header::SET_COOKIE, cfg.cookie("oauth", "", 0)),
-        ]),
+        jar.add(cfg.cookie("session", session, 2592000)),
         Redirect::to("/"),
     )
         .into_response())
 }
+pub const OWNER: &str = "owner";
+
+pub async fn setup(pool: &SqlitePool, email: &str) -> anyhow::Result<()> {
+    let mut tx = begin_sqlite_write(pool).await?;
+    sqlx::query("INSERT INTO accounts(id,email,profile) VALUES('owner',?,'owner') ON CONFLICT(id) DO NOTHING")
+        .bind(email).execute(&mut *tx).await?;
+    let pinned: String = sqlx::query_scalar("SELECT email FROM accounts WHERE id='owner'")
+        .fetch_one(&mut *tx)
+        .await?;
+    anyhow::ensure!(
+        pinned == email,
+        "CHAT_OWNER differs from the owner of this database"
+    );
+    // Upgrade the original single-user database. Old email-based sessions expire
+    // here so the first login can bind the actual Google subject.
+    sqlx::query("DELETE FROM sessions WHERE owner=?")
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE chats SET owner='owner' WHERE owner=?")
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE files SET owner='owner' WHERE owner=?")
+        .bind(email)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+// Google is authoritative for Gmail and hosted Workspace mailboxes. Require
+// both a verified address and its immutable subject, even after re-invitation.
+pub async fn sign_in(
+    pool: &SqlitePool,
+    user: &Identity,
+    previous: Option<String>,
+) -> anyhow::Result<Option<String>> {
+    let email = user.email.to_ascii_lowercase();
+    let sub = user.sub.as_str();
+    if !user.email_verified
+        || !sub.is_ascii()
+        || sub.is_empty()
+        || sub.len() > 255
+        || !(email.ends_with("@gmail.com") || user.hd.as_deref().is_some_and(|h| !h.is_empty()))
+    {
+        return Ok(None);
+    }
+    let mut tx = begin_sqlite_write(pool).await?;
+    let account: Option<String> = sqlx::query_scalar("UPDATE accounts SET google_sub=? WHERE email=? AND allowed=1 AND (google_sub IS NULL OR google_sub=?) AND NOT EXISTS (SELECT 1 FROM accounts WHERE google_sub=? AND email<>?) RETURNING id")
+        .bind(sub).bind(&email).bind(sub).bind(sub).bind(&email)
+        .fetch_optional(&mut *tx).await?;
+    let Some(account) = account else {
+        return Ok(None);
+    };
+    let session = format!("{}{}", id(), id());
+    sqlx::query("DELETE FROM sessions WHERE digest=?")
+        .bind(previous)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO sessions VALUES(?,?,unixepoch()+2592000)")
+        .bind(digest(&session))
+        .bind(account)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(session))
+}
+
+#[derive(Clone)]
+pub struct Session {
+    pub id: String,
+    pub email: String,
+    pub profile: Option<String>,
+    pub hash: String,
+}
+impl Session {
+    pub fn admin(&self) -> bool {
+        self.id == OWNER
+    }
+    pub async fn active(&self, pool: &SqlitePool) -> bool {
+        matches!(lookup(pool,self.hash.clone()).await,Ok(Some(s)) if s.id==self.id)
+    }
+}
+async fn lookup(pool: &SqlitePool, hash: String) -> Result<Option<Session>, sqlx::Error> {
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.id,a.email,a.profile FROM sessions s JOIN accounts a ON a.id=s.owner
+         WHERE s.digest=? AND s.expires>unixepoch() AND a.allowed=1 AND a.google_sub IS NOT NULL",
+    )
+    .bind(&hash)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(id, email, profile)| Session {
+        id,
+        email,
+        profile,
+        hash,
+    }))
+}
+
 pub async fn guard(
     State(app): State<App>,
-    req: Request,
+    jar: CookieJar,
+    mut req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if req.method() != "GET"
+    let write = !matches!(*req.method(), Method::GET | Method::HEAD);
+    if write
         && req
             .headers()
             .get(header::ORIGIN)
@@ -187,27 +217,47 @@ pub async fn guard(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    let hash = digest(cookie(req.headers(), "session").ok_or(StatusCode::UNAUTHORIZED)?);
-    let user: Option<String> =
-        sqlx::query_scalar("SELECT owner FROM sessions WHERE digest=? AND expires>unixepoch()")
-            .bind(&hash)
-            .fetch_optional(&app.pool)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if user.as_ref() != Some(&app.google.owner) {
+    let hash = digest(
+        jar.get(&app.google.cookie_name("session"))
+            .ok_or(StatusCode::UNAUTHORIZED)?
+            .value(),
+    );
+    let user = lookup(&app.pool, hash)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    // Fail closed if another tab switched Google accounts while this page was open.
+    let expected = req.headers().get("x-chat-account");
+    if (write || expected.is_some())
+        && expected.and_then(|h| h.to_str().ok()) != Some(user.id.as_str())
+    {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    if req.uri().path() == "/api/logout" && req.method() == "POST" {
-        sqlx::query("DELETE FROM sessions WHERE digest=?")
-            .bind(hash)
-            .execute(&app.pool)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        return Ok((
-            [(header::SET_COOKIE, app.google.cookie("session", "", 0))],
-            StatusCode::NO_CONTENT,
-        )
-            .into_response());
+    req.extensions_mut().insert(user);
+    Ok(next.run(req).await)
+}
+pub async fn logout(
+    State(app): State<App>,
+    Extension(user): Extension<Session>,
+    jar: CookieJar,
+) -> Result<impl IntoResponse, StatusCode> {
+    sqlx::query("DELETE FROM sessions WHERE digest=?")
+        .bind(user.hash)
+        .execute(&app.pool)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    Ok((
+        jar.add(app.google.cookie("session", String::new(), 0)),
+        StatusCode::NO_CONTENT,
+    ))
+}
+pub async fn role<const ADMIN: bool>(
+    Extension(user): Extension<Session>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if user.admin() != ADMIN {
+        return Err(DENIED);
     }
     Ok(next.run(req).await)
 }
