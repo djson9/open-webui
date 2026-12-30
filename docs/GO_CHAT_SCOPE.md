@@ -1,0 +1,72 @@
+# Go Chat feature scope
+
+Build a focused web chat app using selected Open WebUI frontend components and a Go backend based on Create Go App. The first release should cover sign-in, saved conversations, streaming replies and attachments.
+
+This document tracks product decisions. Feature IDs stay stable as the scope changes. The behaviors below are acceptance criteria to work toward, not a list of implemented features.
+
+## Required for v1
+
+| ID | Feature | Expected behavior |
+| --- | --- | --- |
+| A1–A3 | Google sign-in only | Use Google OAuth with OpenID Connect. Stay signed in across reloads and support logout. Do not offer passwords, registration forms or other identity providers. |
+| B1–B3 | Saved conversations | Start a chat, send messages and reopen it from the sidebar. Keep each user's history private. |
+| B11 | Pin chats | Pin a chat above recent conversations. Unpin it to return it to the normal list. Remember the choice across sessions. |
+| B12 | Archive chats | Hide an archived chat from the active sidebar. Let the user find it in an archive and restore it with its messages and attachments intact. |
+| C4 | Streaming replies | Display the answer as it arrives. |
+| C10 | **Edit assistant responses** | Edit a completed assistant message inline. Save the revised text or cancel the edit. Saved text persists after reload and is used as context for future replies. Saving an edit does not start a new generation. |
+| E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. Supported formats are still open. |
+
+## Wanted for v1
+
+These are useful additions to the first release. The details below propose the smallest version of each.
+
+### C14 · Fork from any message
+
+- Offer **Fork from here** on both user and assistant messages, including earlier turns.
+- Create a separate, saved chat containing the history up to and including the selected message. Keep the attachments for those messages available in the new chat.
+- Open the new chat ready for input. Leave the original chat intact.
+- Keep edits and deletions independent. Deleting the original must not break attachments in the fork.
+
+A separate chat is enough. This feature does not require a branch navigator or multiple response versions within one chat.
+
+### C15 · Queue messages while a reply is streaming
+
+- Keep the composer usable during generation. Sending adds the message and its attachments to a visible queue for that chat.
+- Process queued messages in order, one at a time. Each turn uses the preceding completed reply as context.
+- Allow removal of a pending message before it sends.
+- If generation fails or the user presses Stop, pause the queue so they can retry or resume deliberately.
+
+The proposed first version keeps pending messages in the current tab. Continuing generation or restoring the queue after closing the tab is a separate decision.
+
+## Proposed defaults
+
+These recommendations are open for revision.
+
+| Area | Proposed scope |
+| --- | --- |
+| Account | Isolate data by Google account. Show the Google name and avatar. Support an optional email or domain allowlist. |
+| History | Group by date, generate titles, rename, delete, search titles and give each chat a stable URL. |
+| Composer | Multiline input, Enter to send, Shift+Enter for a newline, automatic resizing and local drafts. |
+| Message actions | Copy, stop, retry, regenerate and edit/resend user messages. Auto-scroll while following a reply and offer a jump to the latest message. |
+| Rendering | Markdown, tables, links, highlighted code with a copy button and expandable images. |
+| Attachments | File picker, drag and drop, clipboard images, multiple files, previews, removal before sending and original downloads. Start with images, plain text, source code and provider-supported PDFs. Enforce file size and type limits. |
+| Models | One configurable OpenAI-compatible endpoint, model discovery, a default model, a selector and switching within a conversation. Remember the last selection. |
+| Context | Default system prompt and a context limit that keeps recent turns. |
+| Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
+| Backend | Go HTTP handlers, PostgreSQL, sqlc, Goose, embedded static frontend, server-sent events, local file storage and cleanup of unused files. |
+
+## Open decisions
+
+- **Access** — Which Google accounts should be allowed to sign in?
+- **Editing history** — When editing an earlier turn, should later turns remain visible, be replaced or move into a separate chat?
+- **Queue lifetime** — Should pending sends survive navigating away, refreshing or closing the tab?
+- **Attachments** — Which formats, size limits and model capabilities are required? Is server-side PDF extraction needed?
+- **Model provider** — Which endpoint and models should be available at launch?
+
+## Outside the initial scope
+
+- Voice mode, dictation, read-aloud and audio or video generation.
+- Other sign-in providers, password accounts and an admin console.
+- Knowledge bases, document indexing, long-term AI memory and cloud drive integrations.
+- Autonomous agents, remote terminals, code execution, tools and scheduled automations.
+- Multi-model comparisons, shared chats, channels, teams, notes and canvas.
