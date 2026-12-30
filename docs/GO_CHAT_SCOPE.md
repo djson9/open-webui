@@ -18,6 +18,7 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 | E1, E7 | Chat attachments | Attach a file to a message and retain access to it when reopening the chat. Supported formats are still open. |
 | E21 | **Upload progress** | Show a progress bar for each attachment in the composer. Display the percentage uploaded when measurable. If the total is unknown, show an active upload indicator. Mark each file as ready only when the server confirms it, and flag any failed upload on that file. |
 | F24 | **Codex subscription** | Let the owner send and stream replies using the Codex access included in their ChatGPT plan. No OpenAI API key is required. |
+| G10 | **Manual context compaction** | Choose **Compact context** in the current chat to free up context space before reaching the model limit. Keep the full saved conversation and attachments accessible. |
 
 ### C28 · Leaving and returning to a chat
 
@@ -32,6 +33,12 @@ This document tracks product decisions. Feature IDs stay stable as the scope cha
 - With no API key configured, start a Codex conversation, receive a streamed reply and send a follow-up that uses the saved conversation, including any edits made under C10.
 - Keep replies running across navigation as described in C28. A browser reconnect must never submit a second Codex turn.
 - If sign-in expires or the plan reaches a usage limit, explain what happened. Never switch automatically to paid API usage.
+
+### G10 · Compacting a conversation
+
+- Show progress while compaction runs. Prevent duplicate requests and report success or failure in the same chat.
+- Use the compacted context for the next reply, including after reopening the chat. Keep the original messages, saved edits and attachments available in the chat history.
+- If compaction fails, keep the previous context available and allow a retry.
 
 ## Wanted for v1
 
@@ -68,7 +75,7 @@ These recommendations are open for revision.
 | Rendering | Markdown, tables, links, highlighted code with a copy button and expandable images. |
 | Attachments | File picker, drag and drop, clipboard images, multiple files, previews, removal before sending and original downloads. Start with images, plain text, source code and provider-supported PDFs. Enforce file size and type limits. |
 | Models | Show models available through the connected Codex account. Remember the last selection. |
-| Context | Default system prompt and a context limit that keeps recent turns. |
+| Context | Use the [Codex app server](https://developers.openai.com/codex/app-server/) method `thread/compact/start` for G10. Wait for the turn to finish before reporting success. Store the full conversation separately in PostgreSQL. |
 | Interface | Responsive layout, collapsible sidebar, system/light/dark themes and basic keyboard shortcuts. |
 | Generation | Go runs each generation independently of the browser request. Store progress and final status in PostgreSQL. Use server-sent events for live updates so a browser can reconnect to an existing reply (C29). |
 | Codex integration | Have Go communicate with a local [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. Use ChatGPT authentication and keep credentials under Codex management. Run Codex separately from the web app’s working files, with shell commands, file edits and external tools disabled. |
